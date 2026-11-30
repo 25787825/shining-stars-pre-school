@@ -93,80 +93,187 @@
       </div>
     </section>
 
-    <!-- Official Online School Admission Form (Automated Email + WhatsApp Delivery) -->
+    <!-- Complete Official School Admission Form -->
     <section id="admission" class="section bg-cream-warm">
       <div class="container">
         <div class="admission-card">
           <div class="admission-card-header">
             <img class="admission-logo" src="assets/images/ssp-logo.jpg" alt="Shining Stars Pre School &amp; Academy — SSP Speech &amp; Hope Logo">
             <div class="admission-card-title">
-              <p class="admission-card-subtitle">SSP Speech &amp; Hope • Online Admission Form</p>
+              <p class="admission-card-subtitle">SSP Speech &amp; Hope • Complete Admission Form</p>
               <h2>Shining Stars Pre School &amp; Academy</h2>
-              <p class="admission-card-meta">DC Office Road, District Bhimber A.K. • 0347-9912072 • sspspeechandhope@gmail.com</p>
+              <p class="admission-card-meta">
+                DC Office Road, District Bhimber A.K. • WhatsApp: <a href="https://wa.me/923479912072" target="_blank" rel="noopener noreferrer">+92 347 9912072</a> • <a href="mailto:sspspeechandhope@gmail.com">sspspeechandhope@gmail.com</a>
+              </p>
             </div>
           </div>
 
           <form id="school-admission-form" novalidate>
+            <!-- SECTION 1: CHILD INFORMATION -->
+            <h3 class="form-section-heading">Section 1: Child Information</h3>
             <div class="form-grid">
               <div class="form-field">
-                <label for="adm-child-name">Child's Full Name *</label>
+                <label for="adm-child-name">1. Child's Full Name *</label>
                 <input id="adm-child-name" name="childName" type="text" placeholder="e.g., Ayesha Noor" required>
                 <span class="form-error">Please enter your child's full name.</span>
               </div>
 
               <div class="form-field">
-                <label for="adm-dob">Date of Birth *</label>
+                <label for="adm-dob">2. Date of Birth *</label>
                 <input id="adm-dob" name="dob" type="date" required>
                 <span class="form-error">Please select your child's date of birth.</span>
               </div>
 
               <div class="form-field">
-                <label for="adm-grade">Grade Applying For *</label>
-                <select id="adm-grade" name="grade" required>
-                  <option value="">Select grade / program...</option>
-                  <option value="Playgroup (Ages 2–3)">Playgroup (Ages 2–3)</option>
-                  <option value="Nursery (Ages 3–4)">Nursery (Ages 3–4)</option>
-                  <option value="Prep / Kindergarten (Ages 4–6)">Prep / Kindergarten (Ages 4–6)</option>
-                  <option value="Primary — Grade 1">Primary — Grade 1</option>
-                  <option value="Primary — Grade 2">Primary — Grade 2</option>
-                  <option value="Primary — Grade 3">Primary — Grade 3</option>
-                  <option value="Primary — Grade 4">Primary — Grade 4</option>
-                  <option value="Primary — Grade 5">Primary — Grade 5</option>
-                  <option value="Academy Tuition (Primary–Intermediate)">Academy Tuition (Primary–Intermediate)</option>
-                  <option value="SSP Speech &amp; Hope Therapy / Special Education">SSP Speech &amp; Hope Therapy / Special Education</option>
-                  <option value="Spoken English &amp; TEVTA Courses">Spoken English &amp; TEVTA Courses</option>
+                <label for="adm-gender">3. Gender *</label>
+                <select id="adm-gender" name="gender" required>
+                  <option value="">Select gender...</option>
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
                 </select>
-                <span class="form-error">Please select a grade or program.</span>
+                <span class="form-error">Please select your child's gender.</span>
               </div>
 
               <div class="form-field">
-                <label for="adm-parent-name">Parent / Guardian Name *</label>
-                <input id="adm-parent-name" name="parentName" type="text" placeholder="Full name of parent or guardian" required>
+                <label for="adm-blood-group">4. Blood Group *</label>
+                <select id="adm-blood-group" name="bloodGroup" required>
+                  <option value="">Select blood group...</option>
+                  <option value="A+">A+</option>
+                  <option value="A-">A-</option>
+                  <option value="B+">B+</option>
+                  <option value="B-">B-</option>
+                  <option value="O+">O+</option>
+                  <option value="O-">O-</option>
+                  <option value="AB+">AB+</option>
+                  <option value="AB-">AB-</option>
+                  <option value="Don't Know">Don't Know</option>
+                </select>
+                <span class="form-error">Please select a blood group option.</span>
+              </div>
+
+              <div class="form-field full">
+                <label for="adm-year">5. Admission Year *</label>
+                <select id="adm-year" name="admissionYear" required>
+                  <option value="2026" selected>2026</option>
+                  <option value="2027">2027</option>
+                  <option value="2028">2028</option>
+                </select>
+                <span class="form-error">Please select the admission year.</span>
+              </div>
+            </div>
+
+            <!-- SECTION 2: PROGRAM / CLASS -->
+            <h3 class="form-section-heading">Section 2: Program / Class</h3>
+            <div class="form-grid">
+              <div class="form-field full">
+                <label for="adm-grade">6. Grade Applying For *</label>
+                <select id="adm-grade" name="grade" required>
+                  <option value="">Select grade / program...</option>
+                  <option value="Playgroup (Ages 2-3)">Playgroup (Ages 2-3)</option>
+                  <option value="Nursery (Ages 3-4)">Nursery (Ages 3-4)</option>
+                  <option value="KG / Kindergarten (Ages 4-5)">KG / Kindergarten (Ages 4-5)</option>
+                  <option value="Montessori (Ages 3-6)">Montessori (Ages 3-6)</option>
+                  <option value="Primary - Grade 1">Primary - Grade 1</option>
+                  <option value="Primary - Grade 2">Primary - Grade 2</option>
+                  <option value="Primary - Grade 3">Primary - Grade 3</option>
+                  <option value="Primary - Grade 4">Primary - Grade 4</option>
+                  <option value="Primary - Grade 5">Primary - Grade 5</option>
+                  <option value="Special Child Support Program">Special Child Support Program</option>
+                </select>
+                <span class="form-error">Please select the grade or program applying for.</span>
+                <div id="montessori-note" class="program-note" role="status">
+                  Montessori program includes activity-based learning for ages 3-6.
+                </div>
+              </div>
+
+              <div id="special-needs-wrap" class="form-field full conditional-field">
+                <label for="adm-special-needs">Please describe your child's special needs / support required *</label>
+                <textarea id="adm-special-needs" name="specialNeeds" rows="3" placeholder="e.g. Speech delay, Autism support, Learning support, Hearing issue, etc."></textarea>
+                <span class="form-error">Please describe your child's special needs / support required.</span>
+              </div>
+            </div>
+
+            <!-- SECTION 3: PARENT / GUARDIAN INFORMATION -->
+            <h3 class="form-section-heading">Section 3: Parent / Guardian Information</h3>
+            <div class="form-grid">
+              <div class="form-field">
+                <label for="adm-father-name">7. Father's Name *</label>
+                <input id="adm-father-name" name="fatherName" type="text" placeholder="Father's full name" required>
+                <span class="form-error">Please enter father's name.</span>
+              </div>
+
+              <div class="form-field">
+                <label for="adm-father-occupation">8. Father's Occupation *</label>
+                <input id="adm-father-occupation" name="fatherOccupation" type="text" placeholder="e.g. Teacher, Businessman, Govt Employee" required>
+                <span class="form-error">Please enter father's occupation.</span>
+              </div>
+
+              <div class="form-field">
+                <label for="adm-mother-name">9. Mother's Name *</label>
+                <input id="adm-mother-name" name="motherName" type="text" placeholder="Mother's full name" required>
+                <span class="form-error">Please enter mother's name.</span>
+              </div>
+
+              <div class="form-field">
+                <label for="adm-parent-name">10. Parent / Guardian Name *</label>
+                <input id="adm-parent-name" name="parentName" type="text" placeholder="Full name (if same as father, write father's name)" required>
                 <span class="form-error">Please enter parent / guardian name.</span>
               </div>
 
               <div class="form-field">
-                <label for="adm-phone">Phone Number *</label>
-                <input id="adm-phone" name="phone" type="tel" placeholder="e.g., 0347-9912072" required>
-                <span class="form-error">Please enter a valid phone number.</span>
+                <label for="adm-phone">11. Phone Number *</label>
+                <input id="adm-phone" name="phone" type="tel" placeholder="03xx-xxxxxxx" required>
+                <span class="form-error">Please enter a valid Pakistani mobile number (03xx-xxxxxxx).</span>
               </div>
 
               <div class="form-field">
-                <label for="adm-email">Email Address *</label>
+                <label for="adm-emergency-contact">12. Emergency Contact No *</label>
+                <input id="adm-emergency-contact" name="emergencyContact" type="tel" placeholder="In case of emergency, other number" required>
+                <span id="adm-emergency-error" class="form-error">Please enter an emergency contact number different from Phone Number.</span>
+              </div>
+
+              <div class="form-field full">
+                <label for="adm-email">13. Email Address *</label>
                 <input id="adm-email" name="email" type="email" placeholder="parent@example.com" required>
                 <span class="form-error">Please enter a valid email address.</span>
               </div>
 
               <div class="form-field full">
-                <label for="adm-address">Home Address *</label>
+                <label for="adm-address">14. Home Address *</label>
                 <textarea id="adm-address" name="address" rows="3" placeholder="House / Street, Mohallah / Sector, City" required></textarea>
                 <span class="form-error">Please enter your home address.</span>
               </div>
             </div>
 
+            <!-- SECTION 4: OTHER DETAILS -->
+            <h3 class="form-section-heading">Section 4: Other Details</h3>
+            <div class="form-grid">
+              <div class="form-field full">
+                <label for="adm-previous-school">15. Previous School (if any)</label>
+                <input id="adm-previous-school" name="previousSchool" type="text" placeholder="If child studied before">
+              </div>
+
+              <div class="form-field full">
+                <label for="adm-medical">16. Any Medical Condition / Allergy</label>
+                <textarea id="adm-medical" name="medicalCondition" rows="2" placeholder="e.g. Asthma, Allergy, Medicine"></textarea>
+              </div>
+
+              <div class="form-field full">
+                <label for="adm-referral">17. How did you hear about us?</label>
+                <select id="adm-referral" name="referralSource">
+                  <option value="">Select option (optional)...</option>
+                  <option value="Facebook">Facebook</option>
+                  <option value="WhatsApp">WhatsApp</option>
+                  <option value="Friend">Friend</option>
+                  <option value="Banner">Banner</option>
+                  <option value="Other">Other</option>
+                </select>
+              </div>
+            </div>
+
             <div id="admission-error-alert" class="alert-error" role="alert" aria-live="assertive"></div>
 
-            <div style="margin-top: 1.4rem;">
+            <div style="margin-top: 1.5rem;">
               <button id="adm-submit-btn" type="submit" class="btn btn-primary" style="width: 100%; justify-content: center;">
                 <span class="btn-spinner" aria-hidden="true"></span>
                 <span class="btn-label">Submit Application</span>
@@ -175,9 +282,13 @@
           </form>
 
           <div id="admission-success-box" class="confirmation-box" aria-live="polite">
-            <h3 style="color: #166549; margin-bottom: 0.45rem;">★ Application Submitted Successfully</h3>
-            <div id="admission-success-summary" style="color: var(--navy); margin-bottom: 1.1rem;"></div>
-            <button id="admission-reset-btn" class="btn btn-outline btn-sm" type="button">Submit Another Application</button>
+            <h3 style="color: #166549; margin-bottom: 0.45rem;">★ Application Submitted Successfully!</h3>
+            <div id="admission-success-summary" style="color: var(--navy); margin-bottom: 1.15rem;"></div>
+            <div class="success-actions">
+              <a id="admission-wa-btn" class="btn btn-whatsapp btn-sm" href="https://wa.me/923479912072" target="_blank" rel="noopener noreferrer">Send Details on WhatsApp</a>
+              <a id="admission-email-btn" class="btn btn-sky btn-sm" href="mailto:sspspeechandhope@gmail.com">Send Details on Email</a>
+              <button id="admission-reset-btn" class="btn btn-outline btn-sm" type="button">Submit Another Application</button>
+            </div>
           </div>
         </div>
       </div>
@@ -411,8 +522,8 @@
               <h3>Admissions Office</h3>
               <p style="font-size: 0.94rem; color: var(--muted);">
                 <strong>Address:</strong> DC Office Road, District Bhimber A.K.<br>
-                <strong>Admission Phones:</strong> 0347-9912072, 0305-8490405, 0342-5194066<br>
-                <strong>Email:</strong> sspspeechandhope@gmail.com<br>
+                <strong>WhatsApp:</strong> <a href="https://wa.me/923479912072" target="_blank" rel="noopener noreferrer">+92 347 9912072</a><br>
+                <strong>Email:</strong> <a href="mailto:sspspeechandhope@gmail.com">sspspeechandhope@gmail.com</a><br>
                 <strong>Academy Timing:</strong> 3:00 PM – 7:00 PM<br>
                 <strong>Office Hours:</strong> Mon–Sat, 8:00 AM – 7:00 PM
               </p>
@@ -434,7 +545,8 @@
           <p style="font-size: 0.92rem;">A warm, inspiring learning community for ages 2–12, uniting joyful Montessori early years with an inquiry-driven Primary Academy.</p>
           <p style="font-size: 0.88rem; margin-bottom: 0;">
             📍 DC Office Road, District Bhimber A.K.<br>
-            📞 0347-9912072 • ✉ sspspeechandhope@gmail.com
+            💬 WhatsApp: <a href="https://wa.me/923479912072" target="_blank" rel="noopener noreferrer" style="color: var(--gold);">+92 347 9912072</a><br>
+            ✉ Email: <a href="mailto:sspspeechandhope@gmail.com" style="color: var(--gold);">sspspeechandhope@gmail.com</a>
           </p>
         </div>
         <div>

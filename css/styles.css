@@ -1868,3 +1868,63 @@ p {
     text-align: center;
   }
 }
+
+.form-section-heading {
+  font-family: var(--font-display);
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--navy);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding-bottom: 0.45rem;
+  margin: 1.75rem 0 1rem;
+  border-bottom: 2px solid var(--gold);
+}
+
+.form-section-heading:first-of-type {
+  margin-top: 0.25rem;
+}
+
+.program-note {
+  display: none;
+  margin-top: 0.6rem;
+  padding: 0.72rem 0.95rem;
+  border-radius: var(--radius-sm);
+  background: var(--sky-soft);
+  border: 1.5px solid var(--sky);
+  color: var(--sky-dark);
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.program-note.visible {
+  display: block;
+  animation: fadeSlide 0.25s ease;
+}
+
+.conditional-field {
+  display: none;
+}
+
+.conditional-field.visible {
+  display: flex;
+  animation: fadeSlide 0.25s ease;
+}
+
+.success-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.btn-whatsapp {
+  background: #25D366;
+  color: #FFFFFF;
+}
+
+.btn-whatsapp:hover {
+  background: #1FB858;
+  color: #FFFFFF;
+}

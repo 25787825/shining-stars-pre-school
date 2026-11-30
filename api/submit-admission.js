@@ -1,19 +1,12 @@
 /**
  * Vercel Serverless Function: POST /api/submit-admission
- * Runs on Node.js Fluid Compute (default runtime — zero external npm packages required).
+ * Runs on Node.js Fluid Compute (zero external npm packages required).
  *
- * Simultaneously delivers every validated admission submission to:
- *   1. School Admin Email via Resend REST API (or swap for Nodemailer SMTP / EmailJS)
- *   2. School WhatsApp Number via Meta WhatsApp Cloud API (background delivery)
- *
- * Required Environment Variables (configure in Vercel Project Settings -> Environment Variables):
- *   - RESEND_API_KEY
- *   - RESEND_FROM_EMAIL
- *   - SCHOOL_ADMIN_EMAIL (defaults to sspspeechandhope@gmail.com)
- *   - WHATSAPP_ACCESS_TOKEN
- *   - WHATSAPP_PHONE_NUMBER_ID
- *   - SCHOOL_WHATSAPP_TO (defaults to 923479912072; digits only, with country code)
- *   - WHATSAPP_API_VERSION (optional, defaults to v21.0)
+ * Non-blocking automated Email (Resend) + WhatsApp (Meta Cloud API) helper:
+ *   - If environment variables are missing, logs a message cleanly and returns HTTP 200
+ *     so parent admission submissions are never blocked.
+ *   - School Admin Email default: sspspeechandhope@gmail.com
+ *   - School WhatsApp default: 923479912072 (+92 347 9912072)
  */
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -21,15 +14,22 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const REQUIRED_FIELDS = [
   { key: 'childName', label: "Child's Full Name" },
   { key: 'dob', label: 'Date of Birth' },
+  { key: 'gender', label: 'Gender' },
+  { key: 'bloodGroup', label: 'Blood Group' },
+  { key: 'admissionYear', label: 'Admission Year' },
   { key: 'grade', label: 'Grade Applying For' },
+  { key: 'fatherName', label: "Father's Name" },
+  { key: 'fatherOccupation', label: "Father's Occupation" },
+  { key: 'motherName', label: "Mother's Name" },
   { key: 'parentName', label: 'Parent / Guardian Name' },
   { key: 'phone', label: 'Phone Number' },
+  { key: 'emergencyContact', label: 'Emergency Contact No' },
   { key: 'email', label: 'Email Address' },
   { key: 'address', label: 'Home Address' },
 ];
 
 function escapeHtml(value) {
-  return String(value)
+  return String(value ?? '')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
@@ -37,25 +37,45 @@ function escapeHtml(value) {
     .replaceAll("'", '&#39;');
 }
 
-function normalizeAndValidate(body) {
-  const fields = {};
-  const fieldErrors = {};
+function strVal(body, key, fallback = '') {
+  return body && typeof body[key] === 'string' ? body[key].trim() : fallback;
+}
 
+function normalizeAndValidate(body) {
+  const fields = {
+    childName: strVal(body, 'childName'),
+    dob: strVal(body, 'dob'),
+    gender: strVal(body, 'gender'),
+    bloodGroup: strVal(body, 'bloodGroup'),
+    admissionYear: strVal(body, 'admissionYear', '2026'),
+    grade: strVal(body, 'grade'),
+    specialNeeds: strVal(body, 'specialNeeds'),
+    fatherName: strVal(body, 'fatherName'),
+    fatherOccupation: strVal(body, 'fatherOccupation'),
+    motherName: strVal(body, 'motherName'),
+    parentName: strVal(body, 'parentName'),
+    phone: strVal(body, 'phone'),
+    emergencyContact: strVal(body, 'emergencyContact'),
+    email: strVal(body, 'email'),
+    address: strVal(body, 'address'),
+    previousSchool: strVal(body, 'previousSchool'),
+    medicalCondition: strVal(body, 'medicalCondition'),
+    referralSource: strVal(body, 'referralSource'),
+  };
+
+  const fieldErrors = {};
   for (const { key, label } of REQUIRED_FIELDS) {
-    const raw = body && typeof body[key] === 'string' ? body[key].trim() : '';
-    fields[key] = raw;
-    if (!raw) {
+    if (!fields[key]) {
       fieldErrors[key] = `${label} is required.`;
     }
   }
 
-  if (fields.email && !EMAIL_REGEX.test(fields.email)) {
-    fieldErrors.email = 'Please provide a valid email address.';
+  if (fields.grade === 'Special Child Support Program' && !fields.specialNeeds) {
+    fieldErrors.specialNeeds = "Please describe your child's special needs / support required.";
   }
 
-  const phoneDigits = fields.phone.replace(/\D/g, '');
-  if (fields.phone && phoneDigits.length < 7) {
-    fieldErrors.phone = 'Please provide a valid phone number.';
+  if (fields.email && !EMAIL_REGEX.test(fields.email)) {
+    fieldErrors.email = 'Please provide a valid email address.';
   }
 
   return { fields, fieldErrors, isValid: Object.keys(fieldErrors).length === 0 };
@@ -67,13 +87,26 @@ function buildAdmissionMessages(fields, referenceCode, submittedAt) {
     `Shining Stars Pre School & Academy — SSP Speech & Hope`,
     `Submitted: ${submittedAt}`,
     ``,
-    `Child's Full Name: ${fields.childName}`,
-    `Date of Birth: ${fields.dob}`,
+    `Child Name: ${fields.childName}`,
+    `DOB: ${fields.dob}`,
+    `Gender: ${fields.gender}`,
+    `Blood Group: ${fields.bloodGroup}`,
+    `Admission Year: ${fields.admissionYear}`,
     `Grade Applying For: ${fields.grade}`,
+    `Special Needs: ${fields.specialNeeds || 'N/A'}`,
+    ``,
+    `Father Name: ${fields.fatherName}`,
+    `Father Occupation: ${fields.fatherOccupation}`,
+    `Mother Name: ${fields.motherName}`,
     `Parent / Guardian Name: ${fields.parentName}`,
-    `Phone Number: ${fields.phone}`,
-    `Email Address: ${fields.email}`,
+    `Phone: ${fields.phone}`,
+    `Emergency Contact: ${fields.emergencyContact}`,
+    `Email: ${fields.email}`,
     `Home Address: ${fields.address}`,
+    ``,
+    `Previous School: ${fields.previousSchool || 'N/A'}`,
+    `Medical Condition / Allergy: ${fields.medicalCondition || 'N/A'}`,
+    `How did you hear about us?: ${fields.referralSource || 'N/A'}`,
   ].join('\n');
 
   const rows = [
@@ -81,23 +114,34 @@ function buildAdmissionMessages(fields, referenceCode, submittedAt) {
     ['Submitted At', submittedAt],
     ["Child's Full Name", fields.childName],
     ['Date of Birth', fields.dob],
+    ['Gender', fields.gender],
+    ['Blood Group', fields.bloodGroup],
+    ['Admission Year', fields.admissionYear],
     ['Grade Applying For', fields.grade],
+    ['Special Needs / Support Required', fields.specialNeeds || 'N/A'],
+    ["Father's Name", fields.fatherName],
+    ["Father's Occupation", fields.fatherOccupation],
+    ["Mother's Name", fields.motherName],
     ['Parent / Guardian Name', fields.parentName],
     ['Phone Number', fields.phone],
+    ['Emergency Contact No', fields.emergencyContact],
     ['Email Address', fields.email],
     ['Home Address', fields.address],
+    ['Previous School', fields.previousSchool || 'N/A'],
+    ['Medical Condition / Allergy', fields.medicalCondition || 'N/A'],
+    ['How did you hear about us?', fields.referralSource || 'N/A'],
   ]
     .map(
       ([label, val]) => `
         <tr>
-          <td style="padding:10px 14px;border-bottom:1px solid #e6ecf5;font-weight:700;color:#14284b;width:38%;vertical-align:top;">${escapeHtml(label)}</td>
+          <td style="padding:10px 14px;border-bottom:1px solid #e6ecf5;font-weight:700;color:#14284b;width:40%;vertical-align:top;">${escapeHtml(label)}</td>
           <td style="padding:10px 14px;border-bottom:1px solid #e6ecf5;color:#273b5e;vertical-align:top;">${escapeHtml(val)}</td>
         </tr>`
     )
     .join('');
 
   const htmlBody = `
-    <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #dce5f2;border-radius:14px;overflow:hidden;">
+    <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:660px;margin:0 auto;background:#ffffff;border:1px solid #dce5f2;border-radius:14px;overflow:hidden;">
       <div style="background:#14284b;color:#ffffff;padding:22px 24px;">
         <p style="margin:0;font-size:12px;letter-spacing:1.5px;text-transform:uppercase;color:#ffc845;font-weight:700;">Shining Stars Pre School &amp; Academy • SSP Speech &amp; Hope</p>
         <h1 style="margin:6px 0 0;font-size:20px;">New Online Admission Application</h1>
@@ -108,7 +152,7 @@ function buildAdmissionMessages(fields, referenceCode, submittedAt) {
         </table>
       </div>
       <div style="background:#f6f9fd;padding:14px 24px;font-size:12px;color:#5a6b84;">
-        Sent automatically from the Admissions Portal • DC Office Road, District Bhimber A.K.
+        Sent from Admissions Portal • WhatsApp: +92 347 9912072 • Email: sspspeechandhope@gmail.com
       </div>
     </div>
   `.trim();
@@ -116,21 +160,14 @@ function buildAdmissionMessages(fields, referenceCode, submittedAt) {
   return { plainText, htmlBody };
 }
 
-/**
- * 1. Send formatted admission application to the School Admin Email via Resend API.
- *    - Set RESEND_API_KEY, RESEND_FROM_EMAIL, and SCHOOL_ADMIN_EMAIL in Vercel Env Vars.
- *    - Alternative: If using Nodemailer SMTP instead of Resend, replace this fetch() call
- *      with nodemailer.createTransport({ host, port, auth: { user, pass } }).sendMail(...).
- */
-async function sendAdminEmail({ referenceCode, fields, plainText, htmlBody }) {
+async function sendAdminEmail({ fields, plainText, htmlBody }) {
   const apiKey = process.env.RESEND_API_KEY;
   const fromEmail = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
   const toEmail = process.env.SCHOOL_ADMIN_EMAIL || 'sspspeechandhope@gmail.com';
 
   if (!apiKey) {
-    const err = new Error('Missing RESEND_API_KEY environment variable.');
-    err.code = 'CONFIG_MISSING';
-    throw err;
+    console.log('[submit-admission] RESEND_API_KEY not configured — skipping automated email.');
+    return { skipped: true };
   }
 
   const res = await fetch('https://api.resend.com/emails', {
@@ -143,7 +180,7 @@ async function sendAdminEmail({ referenceCode, fields, plainText, htmlBody }) {
       from: fromEmail,
       to: [toEmail],
       reply_to: fields.email,
-      subject: `New Admission Application [${referenceCode}] - ${fields.childName} (${fields.grade})`,
+      subject: `New Admission - ${fields.childName} - ${fields.grade} - ${fields.admissionYear}`,
       text: plainText,
       html: htmlBody,
     }),
@@ -157,36 +194,18 @@ async function sendAdminEmail({ referenceCode, fields, plainText, htmlBody }) {
   return res.json();
 }
 
-/**
- * 2. Send formatted admission summary automatically in the background via Meta WhatsApp Cloud API.
- *    - Set WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID, and SCHOOL_WHATSAPP_TO in Vercel Env Vars.
- *    - Note: Meta Cloud API delivers free-form `type: "text"` messages within a 24-hour customer
- *      service window (after the school number initiates/replies with your business number). For
- *      initiating outside 24h without prior reply, register an approved Meta message template and
- *      switch `type: "template"` below.
- *    - Alternative (Twilio): POST to https://api.twilio.com/2010-04-01/Accounts/{SID}/Messages.json.
- */
 async function sendSchoolWhatsApp({ plainText }) {
   const token = process.env.WHATSAPP_ACCESS_TOKEN;
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-  const rawRecipient = process.env.SCHOOL_WHATSAPP_TO || '923479912072';
-  const toNumber = rawRecipient.replace(/\D/g, '');
+  const toNumber = (process.env.SCHOOL_WHATSAPP_TO || '923479912072').replace(/\D/g, '');
   const apiVersion = process.env.WHATSAPP_API_VERSION || 'v21.0';
 
-  if (!token || !phoneNumberId) {
-    const err = new Error('Missing WHATSAPP_ACCESS_TOKEN or WHATSAPP_PHONE_NUMBER_ID environment variable.');
-    err.code = 'CONFIG_MISSING';
-    throw err;
-  }
-
-  if (!toNumber) {
-    const err = new Error('Missing or invalid SCHOOL_WHATSAPP_TO environment variable.');
-    err.code = 'CONFIG_MISSING';
-    throw err;
+  if (!token || !phoneNumberId || !toNumber) {
+    console.log('[submit-admission] WhatsApp Cloud API env vars not configured — skipping automated WhatsApp.');
+    return { skipped: true };
   }
 
   const endpoint = `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`;
-
   const res = await fetch(endpoint, {
     method: 'POST',
     headers: {
@@ -216,9 +235,7 @@ async function sendSchoolWhatsApp({ plainText }) {
 export async function OPTIONS() {
   return new Response(null, {
     status: 204,
-    headers: {
-      Allow: 'POST, OPTIONS',
-    },
+    headers: { Allow: 'POST, OPTIONS' },
   });
 }
 
@@ -236,16 +253,12 @@ export async function POST(request) {
   const { fields, fieldErrors, isValid } = normalizeAndValidate(body);
   if (!isValid) {
     return Response.json(
-      {
-        ok: false,
-        error: 'Please fill in all required fields accurately.',
-        fieldErrors,
-      },
+      { ok: false, error: 'Please fill in all required fields accurately.', fieldErrors },
       { status: 400 }
     );
   }
 
-  const referenceCode = `SS-${Math.floor(100000 + Math.random() * 900000)}`;
+  const referenceCode = strVal(body, 'referenceCode') || `SS-${Math.floor(100000 + Math.random() * 900000)}`;
   const submittedAt = new Date().toLocaleString('en-PK', {
     dateStyle: 'medium',
     timeStyle: 'short',
@@ -254,63 +267,29 @@ export async function POST(request) {
 
   const { plainText, htmlBody } = buildAdmissionMessages(fields, referenceCode, submittedAt);
 
-  // Run Email and WhatsApp automated notifications simultaneously
   const [emailResult, whatsappResult] = await Promise.allSettled([
-    sendAdminEmail({ referenceCode, fields, plainText, htmlBody }),
-    sendSchoolWhatsApp({ referenceCode, plainText }),
+    sendAdminEmail({ fields, plainText, htmlBody }),
+    sendSchoolWhatsApp({ plainText }),
   ]);
 
-  const emailSent = emailResult.status === 'fulfilled';
-  const whatsappSent = whatsappResult.status === 'fulfilled';
+  const emailSent = emailResult.status === 'fulfilled' && !emailResult.value?.skipped;
+  const whatsappSent = whatsappResult.status === 'fulfilled' && !whatsappResult.value?.skipped;
 
-  if (emailSent && whatsappSent) {
-    return Response.json(
-      {
-        ok: true,
-        referenceCode,
-        message: 'Application Submitted Successfully',
-        emailSent: true,
-        whatsappSent: true,
-      },
-      { status: 200 }
-    );
+  if (emailResult.status === 'rejected') {
+    console.error('[submit-admission] Email delivery error (non-blocking):', emailResult.reason);
   }
-
-  const emailError = emailSent ? null : (emailResult.reason?.message || 'Email delivery failed');
-  const whatsappError = whatsappSent ? null : (whatsappResult.reason?.message || 'WhatsApp delivery failed');
-
-  console.error('[submit-admission] Delivery failed', {
-    referenceCode,
-    emailSent,
-    whatsappSent,
-    emailError,
-    whatsappError,
-  });
-
-  const isConfigMissing =
-    emailResult.reason?.code === 'CONFIG_MISSING' ||
-    whatsappResult.reason?.code === 'CONFIG_MISSING';
-
-  const failedChannels = [];
-  if (!emailSent) failedChannels.push('Email');
-  if (!whatsappSent) failedChannels.push('WhatsApp');
-
-  const userErrorMessage = isConfigMissing
-    ? `Automated ${failedChannels.join(' and ')} delivery is not configured on the server yet. Please contact the admissions office or add the required environment variables.`
-    : `We could not complete automated delivery via ${failedChannels.join(' and ')}. Please try again or call 0347-9912072.`;
+  if (whatsappResult.status === 'rejected') {
+    console.error('[submit-admission] WhatsApp delivery error (non-blocking):', whatsappResult.reason);
+  }
 
   return Response.json(
     {
-      ok: false,
+      ok: true,
       referenceCode,
-      error: userErrorMessage,
+      message: 'Application Submitted Successfully! Our admissions team will contact you shortly.',
       emailSent,
       whatsappSent,
-      errors: {
-        email: emailError,
-        whatsapp: whatsappError,
-      },
     },
-    { status: isConfigMissing ? 500 : 502 }
+    { status: 200 }
   );
 }

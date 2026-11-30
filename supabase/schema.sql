@@ -38,6 +38,19 @@ create table if not exists public.admissions_applications (
 
 create index if not exists idx_admissions_applications_created_at on public.admissions_applications (created_at desc);
 
+-- Non-destructive column additions for Complete Admission Form
+alter table public.admissions_applications add column if not exists gender text;
+alter table public.admissions_applications add column if not exists blood_group text;
+alter table public.admissions_applications add column if not exists admission_year text;
+alter table public.admissions_applications add column if not exists special_needs text;
+alter table public.admissions_applications add column if not exists father_name text;
+alter table public.admissions_applications add column if not exists father_occupation text;
+alter table public.admissions_applications add column if not exists mother_name text;
+alter table public.admissions_applications add column if not exists emergency_contact text;
+alter table public.admissions_applications add column if not exists home_address text;
+alter table public.admissions_applications add column if not exists medical_condition text;
+alter table public.admissions_applications add column if not exists referral_source text;
+
 -- 3. Contact Messages
 create table if not exists public.contact_messages (
   id bigint generated always as identity primary key,
