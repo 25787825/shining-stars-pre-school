@@ -331,93 +331,184 @@ async function checkRecentDuplicate(fingerprint) {
   }
 }
 
-async function sendAdminEmail({ fields, files, referenceCode, plainText, htmlBody }) {
-  const toEmail = process.env.SCHOOL_ADMIN_EMAIL || 'sspspeechandhope@gmail.com';
-  const subject = `New Admission [${referenceCode}] - ${fields.childName} - ${fields.grade} - ${fields.admissionYear}`;
+function getEmailConfigStatus() {
+  const smtpUser = (process.env.SMTP_USER || '').trim();
+  const smtpPass = (process.env.SMTP_PASS || '').replace(/\s+/g, '').trim();
+  const smtpHost = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
+  const smtpPort = Number(process.env.SMTP_PORT || 465);
+  const smtpSecure = process.env.SMTP_SECURE ? process.env.SMTP_SECURE !== 'false' : smtpPort === 465;
+  const emailTo = (process.env.EMAIL_TO || process.env.SCHOOL_ADMIN_EMAIL || 'sspspeechandhope@gmail.com').trim();
+  const emailFrom = (
+    process.env.EMAIL_FROM ||
+    process.env.SMTP_FROM ||
+    process.env.RESEND_FROM_EMAIL ||
+    (smtpUser ? `Shining Stars Admissions <${smtpUser}>` : 'onboarding@resend.dev')
+  ).trim();
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
 
-  const resendKey = process.env.RESEND_API_KEY;
-  if (resendKey) {
-    const fromEmail = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
-    const attachments = files.map((file) => ({
+  const missingSmtp = [];
+  if (!smtpHost) missingSmtp.push('SMTP_HOST');
+  if (!Number.isFinite(smtpPort) || smtpPort <= 0) missingSmtp.push('SMTP_PORT');
+  if (!smtpUser) missingSmtp.push('SMTP_USER');
+  if (!smtpPass) missingSmtp.push('SMTP_PASS');
+
+  return {
+    smtpConfigured: Boolean(smtpUser && smtpPass && smtpHost && Number.isFinite(smtpPort) && smtpPort > 0),
+    resendConfigured: Boolean(resendKey),
+    missingSmtp,
+    smtpHost,
+    smtpPort,
+    smtpSecure,
+    smtpUser,
+    smtpPass,
+    emailFrom,
+    emailTo,
+    resendKey,
+  };
+}
+
+async function sendViaSmtp(cfg, { fields, files, subject, plainText, htmlBody }) {
+  const { default: nodemailer } = await import('nodemailer');
+
+  const transporter = nodemailer.createTransport({
+    host: cfg.smtpHost,
+    port: cfg.smtpPort,
+    secure: cfg.smtpSecure,
+    ...(cfg.smtpPort === 587 ? { requireTLS: true } : {}),
+    auth: {
+      user: cfg.smtpUser,
+      pass: cfg.smtpPass,
+    },
+  });
+
+  await transporter.verify();
+
+  const info = await transporter.sendMail({
+    from: cfg.emailFrom,
+    to: cfg.emailTo,
+    replyTo: fields.email,
+    subject,
+    text: plainText,
+    html: htmlBody,
+    attachments: files.map((file) => ({
       filename: file.name,
-      content: file.buffer.toString('base64'),
-    }));
+      content: file.buffer,
+      contentType: file.type,
+    })),
+  });
 
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${resendKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: fromEmail,
-        to: [toEmail],
-        reply_to: fields.email,
-        subject,
-        text: plainText,
-        html: htmlBody,
-        ...(attachments.length ? { attachments } : {}),
-      }),
-    });
-
-    if (!res.ok) {
-      const details = await res.text();
-      throw new Error(`Resend API error (${res.status}): ${details}`);
-    }
-
-    const data = await res.json();
-    return {
-      status: 'delivered',
-      provider: 'resend',
-      messageId: data?.id || null,
-      attachmentsSent: attachments.length,
-    };
+  if (!Array.isArray(info.accepted) || info.accepted.length === 0) {
+    throw new Error('SMTP server rejected the recipient address.');
   }
 
-  const smtpUser = process.env.SMTP_USER;
-  const smtpPass = process.env.SMTP_PASS;
-  if (smtpUser && smtpPass) {
-    const { default: nodemailer } = await import('nodemailer');
-    const smtpHost = process.env.SMTP_HOST || 'smtp.gmail.com';
-    const smtpPort = Number(process.env.SMTP_PORT || 465);
-    const smtpSecure = process.env.SMTP_SECURE ? process.env.SMTP_SECURE !== 'false' : smtpPort === 465;
-    const smtpFrom = process.env.SMTP_FROM || `Shining Stars Admissions <${smtpUser}>`;
+  console.info('[submit-admission] SMTP email delivered', {
+    host: cfg.smtpHost,
+    port: cfg.smtpPort,
+    to: cfg.emailTo,
+    accepted: info.accepted,
+    messageId: info.messageId,
+    attachmentsSent: files.length,
+  });
 
-    const transporter = nodemailer.createTransport({
-      host: smtpHost,
-      port: smtpPort,
-      secure: smtpSecure,
-      auth: {
-        user: smtpUser,
-        pass: smtpPass,
-      },
-    });
+  return {
+    status: 'delivered',
+    provider: 'smtp',
+    messageId: info.messageId || null,
+    accepted: info.accepted,
+    attachmentsSent: files.length,
+  };
+}
 
-    const info = await transporter.sendMail({
-      from: smtpFrom,
-      to: toEmail,
-      replyTo: fields.email,
+async function sendViaResend(cfg, { fields, files, subject, plainText, htmlBody }) {
+  const attachments = files.map((file) => ({
+    filename: file.name,
+    content: file.buffer.toString('base64'),
+  }));
+
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.resendKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: cfg.emailFrom,
+      to: [cfg.emailTo],
+      reply_to: fields.email,
       subject,
       text: plainText,
       html: htmlBody,
-      attachments: files.map((file) => ({
-        filename: file.name,
-        content: file.buffer,
-        contentType: file.type,
-      })),
-    });
+      ...(attachments.length ? { attachments } : {}),
+    }),
+  });
 
-    return {
-      status: 'delivered',
-      provider: 'smtp',
-      messageId: info?.messageId || null,
-      attachmentsSent: files.length,
-    };
+  if (!res.ok) {
+    const details = await res.text();
+    throw new Error(`Resend API error (${res.status}): ${details}`);
   }
+
+  const data = await res.json();
+  console.info('[submit-admission] Resend email delivered', {
+    to: cfg.emailTo,
+    messageId: data?.id || null,
+    attachmentsSent: attachments.length,
+  });
+
+  return {
+    status: 'delivered',
+    provider: 'resend',
+    messageId: data?.id || null,
+    attachmentsSent: attachments.length,
+  };
+}
+
+async function sendAdminEmail({ fields, files, referenceCode, plainText, htmlBody }) {
+  const cfg = getEmailConfigStatus();
+  const subject = `New Admission [${referenceCode}] - ${fields.childName} - ${fields.grade} - ${fields.admissionYear}`;
+
+  console.info('[submit-admission] Attempting automatic email delivery', {
+    referenceCode,
+    emailTo: cfg.emailTo,
+    smtpConfigured: cfg.smtpConfigured,
+    resendConfigured: cfg.resendConfigured,
+    attachmentsCount: files.length,
+  });
+
+  if (cfg.smtpConfigured) {
+    try {
+      return await sendViaSmtp(cfg, { fields, files, subject, plainText, htmlBody });
+    } catch (smtpErr) {
+      console.error('[submit-admission] SMTP delivery failed', {
+        referenceCode,
+        host: cfg.smtpHost,
+        port: cfg.smtpPort,
+        code: smtpErr?.code || null,
+        responseCode: smtpErr?.responseCode || null,
+        message: smtpErr?.message || String(smtpErr),
+      });
+
+      if (cfg.resendConfigured) {
+        console.info('[submit-admission] Falling back to Resend after SMTP error', { referenceCode });
+        return await sendViaResend(cfg, { fields, files, subject, plainText, htmlBody });
+      }
+      throw smtpErr;
+    }
+  }
+
+  if (cfg.resendConfigured) {
+    return await sendViaResend(cfg, { fields, files, subject, plainText, htmlBody });
+  }
+
+  console.error('[submit-admission] Email delivery not configured', {
+    referenceCode,
+    missingSmtpVars: cfg.missingSmtp,
+    resendConfigured: false,
+  });
 
   return {
     status: 'not_configured',
-    error: 'Email service credentials (RESEND_API_KEY or SMTP_USER/SMTP_PASS) are not configured on the server.',
+    missingVars: cfg.missingSmtp,
+    error: `Automated email delivery is not yet configured on the server (missing: ${cfg.missingSmtp.join(', ')}).`,
   };
 }
 
@@ -681,10 +772,32 @@ async function saveApplicationToSupabase({
   throw new Error(`Supabase insert failed (${res.status}): ${errText}`);
 }
 
+export async function GET() {
+  const emailCfg = getEmailConfigStatus();
+  const waConfigured = Boolean(process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID);
+  const supabaseServiceConfigured = Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY);
+
+  return Response.json(
+    {
+      ok: true,
+      service: 'submit-admission',
+      emailConfigured: emailCfg.smtpConfigured || emailCfg.resendConfigured,
+      emailProvider: emailCfg.smtpConfigured ? 'smtp' : emailCfg.resendConfigured ? 'resend' : 'none',
+      missingEmailVars: emailCfg.smtpConfigured || emailCfg.resendConfigured ? [] : emailCfg.missingSmtp,
+      smtpHost: emailCfg.smtpHost,
+      smtpPort: emailCfg.smtpPort,
+      emailTo: emailCfg.emailTo,
+      whatsappConfigured: waConfigured,
+      supabaseServiceConfigured,
+    },
+    { status: 200 }
+  );
+}
+
 export async function OPTIONS() {
   return new Response(null, {
     status: 204,
-    headers: { Allow: 'POST, OPTIONS' },
+    headers: { Allow: 'GET, POST, OPTIONS' },
   });
 }
 
@@ -838,7 +951,7 @@ export async function POST(request) {
       emailDelivery,
       whatsappDelivery,
       error: isConfigIssue
-        ? 'Automated email delivery is not yet configured on the server. Please configure the required server environment variables in Vercel or contact the administrator.'
+        ? 'Automated email delivery is not yet configured on the server. Add SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, EMAIL_FROM, and EMAIL_TO in Vercel Environment Variables and redeploy.'
         : `We could not complete automated submission (${problems.join('; ')}). Please try again or call +92 347 9912072.`,
     },
     { status: isConfigIssue ? 503 : 502 }
