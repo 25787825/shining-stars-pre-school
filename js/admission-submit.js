@@ -363,13 +363,23 @@ document.addEventListener('DOMContentLoaded', () => {
     const docCount = Number(result.attachmentsCount || 0);
     const attachText = docCount > 0 ? ` with ${docCount} attached document(s)` : '';
 
-    appendStatusRow(
-      deliveryStatusEl,
-      'Admin Dashboard Storage',
-      `Saved ${childName} (${grade}) under Reference #${result.referenceCode}`,
-      'Saved',
-      'ok'
-    );
+    if (result.savedToDb) {
+      appendStatusRow(
+        deliveryStatusEl,
+        'Admin Dashboard Storage',
+        `Saved ${childName} (${grade}) under Reference #${result.referenceCode}`,
+        'Saved',
+        'ok'
+      );
+    } else {
+      appendStatusRow(
+        deliveryStatusEl,
+        'Admin Dashboard Storage',
+        `Reference #${result.referenceCode} recorded via email (database table sync pending)`,
+        'Pending DB Sync',
+        'warn'
+      );
+    }
 
     appendStatusRow(
       deliveryStatusEl,
@@ -488,12 +498,11 @@ document.addEventListener('DOMContentLoaded', () => {
       const emailConfirmed = Boolean(
         result && result.emailDelivery && result.emailDelivery.status === 'delivered'
       );
-      const savedToDb = Boolean(result && result.savedToDb);
 
-      if (!response.ok || !result || !result.ok || !savedToDb || !emailConfirmed) {
+      if (!response.ok || !result || !result.ok || !emailConfirmed) {
         showErrorAlert(
           (result && result.error) ||
-            `Could not complete automated submission (HTTP ${response.status}). Please try again or contact the admissions office at +92 347 9912072.`
+            `Could not complete automated email delivery (HTTP ${response.status}). Please try again or contact the admissions office at +92 347 9912072.`
         );
         return;
       }

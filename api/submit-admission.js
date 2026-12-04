@@ -356,6 +356,14 @@ function getEmailConfigStatus() {
     smtpConfigured: Boolean(smtpUser && smtpPass && smtpHost && Number.isFinite(smtpPort) && smtpPort > 0),
     resendConfigured: Boolean(resendKey),
     missingSmtp,
+    envPresence: {
+      SMTP_HOST: Boolean((process.env.SMTP_HOST || '').trim()),
+      SMTP_PORT: Boolean((process.env.SMTP_PORT || '').trim()),
+      SMTP_USER: Boolean(smtpUser),
+      SMTP_PASS: Boolean(smtpPass),
+      EMAIL_FROM: Boolean((process.env.EMAIL_FROM || '').trim()),
+      EMAIL_TO: Boolean((process.env.EMAIL_TO || '').trim()),
+    },
     smtpHost,
     smtpPort,
     smtpSecure,
@@ -367,10 +375,9 @@ function getEmailConfigStatus() {
   };
 }
 
-async function sendViaSmtp(cfg, { fields, files, subject, plainText, htmlBody }) {
+async function createSmtpTransporter(cfg) {
   const { default: nodemailer } = await import('nodemailer');
-
-  const transporter = nodemailer.createTransport({
+  return nodemailer.createTransport({
     host: cfg.smtpHost,
     port: cfg.smtpPort,
     secure: cfg.smtpSecure,
@@ -380,6 +387,10 @@ async function sendViaSmtp(cfg, { fields, files, subject, plainText, htmlBody })
       pass: cfg.smtpPass,
     },
   });
+}
+
+async function sendViaSmtp(cfg, { fields, files, subject, plainText, htmlBody }) {
+  const transporter = await createSmtpTransporter(cfg);
 
   await transporter.verify();
 
@@ -772,10 +783,47 @@ async function saveApplicationToSupabase({
   throw new Error(`Supabase insert failed (${res.status}): ${errText}`);
 }
 
-export async function GET() {
+export async function GET(request) {
   const emailCfg = getEmailConfigStatus();
   const waConfigured = Boolean(process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID);
   const supabaseServiceConfigured = Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const url = new URL(request.url);
+  const shouldVerifySmtp = url.searchParams.get('verify') === 'smtp';
+
+  let smtpVerify = null;
+  if (shouldVerifySmtp) {
+    if (!emailCfg.smtpConfigured) {
+      smtpVerify = {
+        connected: false,
+        error: `Missing required SMTP variables: ${emailCfg.missingSmtp.join(', ')}`,
+      };
+    } else {
+      try {
+        const transporter = await createSmtpTransporter(emailCfg);
+        await transporter.verify();
+        console.info('[submit-admission] Live SMTP verify succeeded', {
+          host: emailCfg.smtpHost,
+          port: emailCfg.smtpPort,
+          emailTo: emailCfg.emailTo,
+        });
+        smtpVerify = { connected: true };
+      } catch (err) {
+        console.error('[submit-admission] Live SMTP verify failed', {
+          host: emailCfg.smtpHost,
+          port: emailCfg.smtpPort,
+          code: err?.code || null,
+          responseCode: err?.responseCode || null,
+          message: err?.message || String(err),
+        });
+        smtpVerify = {
+          connected: false,
+          code: err?.code || null,
+          responseCode: err?.responseCode || null,
+          error: err?.message || 'SMTP connection/authentication failed.',
+        };
+      }
+    }
+  }
 
   return Response.json(
     {
@@ -783,10 +831,13 @@ export async function GET() {
       service: 'submit-admission',
       emailConfigured: emailCfg.smtpConfigured || emailCfg.resendConfigured,
       emailProvider: emailCfg.smtpConfigured ? 'smtp' : emailCfg.resendConfigured ? 'resend' : 'none',
+      envPresence: emailCfg.envPresence,
       missingEmailVars: emailCfg.smtpConfigured || emailCfg.resendConfigured ? [] : emailCfg.missingSmtp,
       smtpHost: emailCfg.smtpHost,
       smtpPort: emailCfg.smtpPort,
+      emailFrom: emailCfg.emailFrom,
       emailTo: emailCfg.emailTo,
+      ...(smtpVerify ? { smtpVerify } : {}),
       whatsappConfigured: waConfigured,
       supabaseServiceConfigured,
     },
@@ -911,16 +962,19 @@ export async function POST(request) {
   const emailConfirmed = emailDelivery.status === 'delivered';
   const savedToDb = Boolean(dbResult.savedToDb);
 
-  if (savedToDb && emailConfirmed) {
+  if (emailConfirmed) {
     return Response.json(
       {
         ok: true,
         referenceCode,
-        savedToDb: true,
+        savedToDb,
+        ...(savedToDb ? {} : { dbWarning: dbResult.error || 'Admin database table not yet initialized.' }),
         emailDelivery,
         whatsappDelivery,
         attachmentsCount: files.length,
-        message: 'Application Submitted Successfully! Saved to Admin Dashboard and delivered automatically via Email.',
+        message: savedToDb
+          ? 'Application Submitted Successfully! Saved to Admin Dashboard and delivered automatically via Email.'
+          : 'Application Submitted Successfully! Delivered automatically to school Email (sspspeechandhope@gmail.com).',
       },
       { status: 200 }
     );
