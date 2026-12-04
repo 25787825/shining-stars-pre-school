@@ -1,39 +1,56 @@
 /* ==========================================================================
-   Shining Stars Pre School & Academy — Complete Admission Form Handler
-   1. Validates all 4 sections (17 fields + conditional Special Needs field).
-   2. Saves record to existing Supabase `admissions_applications` table
-      (with automatic backward-compatible fallback if new SQL columns aren't migrated yet).
-   3. Fires optional background `/api/submit-admission` (non-blocking; logs only).
-   4. Displays success state with WhatsApp (+92 347 9912072) & Email
-      (sspspeechandhope@gmail.com) pre-filled action buttons.
+   Shining Stars Pre School & Academy — Automated Admission Form Client Logic
+   Features:
+   - Auto-calculates Child Age from Date of Birth
+   - Montessori note & Special Child Support conditional textarea
+   - Supporting Documents picker validation (max 3 files, 1.5 MB each, 3 MB total)
+   - Client-side field & Pakistani phone/WhatsApp validation + distinct Emergency Contact
+   - Client duplicate submission lock (in-flight lock + 5-min sessionStorage fingerprint)
+   - Secure FormData POST to /api/submit-admission (zero secrets in frontend)
+   - Renders confirmed Admin save, Email delivery, and WhatsApp delivery status badges
    ========================================================================== */
 
 document.addEventListener('DOMContentLoaded', () => {
   const form = document.getElementById('school-admission-form');
   if (!form) return;
 
+  const dobInput = document.getElementById('adm-dob');
+  const ageInput = document.getElementById('adm-age');
   const gradeSelect = document.getElementById('adm-grade');
   const montessoriNote = document.getElementById('montessori-note');
   const specialNeedsWrap = document.getElementById('special-needs-wrap');
   const specialNeedsInput = document.getElementById('adm-special-needs');
+
   const phoneInput = document.getElementById('adm-phone');
+  const whatsappInput = document.getElementById('adm-whatsapp');
+  const waSameCheckbox = document.getElementById('adm-wa-same');
   const emergencyInput = document.getElementById('adm-emergency-contact');
   const emergencyErrorEl = document.getElementById('adm-emergency-error');
+
+  const docsInput = document.getElementById('adm-documents');
+  const docListEl = document.getElementById('adm-doc-list');
+  const docClearBtn = document.getElementById('adm-doc-clear-btn');
+  const docErrorEl = document.getElementById('adm-doc-error');
 
   const submitBtn = document.getElementById('adm-submit-btn');
   const submitLabel = submitBtn ? submitBtn.querySelector('.btn-label') : null;
   const errorAlert = document.getElementById('admission-error-alert');
   const successBox = document.getElementById('admission-success-box');
   const successSummary = document.getElementById('admission-success-summary');
-  const waBtn = document.getElementById('admission-wa-btn');
-  const emailBtn = document.getElementById('admission-email-btn');
+  const deliveryStatusEl = document.getElementById('admission-delivery-status');
   const resetBtn = document.getElementById('admission-reset-btn');
   const defaultBtnText = submitLabel ? submitLabel.textContent : 'Submit Application';
 
   const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  const SCHOOL_WHATSAPP = '923479912072';
-  const SCHOOL_EMAIL = 'sspspeechandhope@gmail.com';
-  const DEFAULT_EMERGENCY_ERROR = 'Please enter an emergency contact number different from Phone Number.';
+  const MAX_FILES = 3;
+  const MAX_SINGLE_BYTES = 1.5 * 1024 * 1024;
+  const MAX_TOTAL_BYTES = 3 * 1024 * 1024;
+  const ALLOWED_EXTENSIONS = /\.(pdf|jpe?g|png|webp|docx?)$/i;
+  const DUPLICATE_WINDOW_MS = 5 * 60 * 1000;
+  const RECENT_SUBMITS_KEY = 'shining_stars_recent_submissions_v1';
+  const DEFAULT_EMERGENCY_ERROR = 'Please enter an emergency contact number different from Contact Number.';
+
+  let isSubmitting = false;
 
   function canonicalPakPhone(raw) {
     const digits = String(raw || '').replace(/\D/g, '');
@@ -43,8 +60,32 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function isValidPakMobile(raw) {
-    const canon = canonicalPakPhone(raw);
-    return /^03\d{9}$/.test(canon);
+    return /^03\d{9}$/.test(canonicalPakPhone(raw));
+  }
+
+  function calculateAgeFromDob(dobValue) {
+    if (!dobValue) return '';
+    const birth = new Date(dobValue + 'T00:00:00');
+    const now = new Date();
+    if (Number.isNaN(birth.getTime()) || birth > now) return '';
+
+    let years = now.getFullYear() - birth.getFullYear();
+    let months = now.getMonth() - birth.getMonth();
+    if (now.getDate() < birth.getDate()) {
+      months -= 1;
+    }
+    if (months < 0) {
+      years -= 1;
+      months += 12;
+    }
+
+    if (years <= 0) {
+      return `${Math.max(months, 1)} month${months === 1 ? '' : 's'}`;
+    }
+    if (months === 0) {
+      return `${years} year${years === 1 ? '' : 's'}`;
+    }
+    return `${years} year${years === 1 ? '' : 's'} ${months} month${months === 1 ? '' : 's'}`;
   }
 
   function showErrorAlert(message) {
@@ -65,7 +106,7 @@ document.addEventListener('DOMContentLoaded', () => {
     submitBtn.disabled = loading;
     submitBtn.classList.toggle('is-loading', loading);
     if (submitLabel) {
-      submitLabel.textContent = loading ? 'Submitting Application...' : defaultBtnText;
+      submitLabel.textContent = loading ? 'Submitting & Delivering Automatically...' : defaultBtnText;
     }
   }
 
@@ -88,8 +129,66 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  function validateDocuments() {
+    if (!docsInput) return true;
+    const wrap = docsInput.closest('.form-field');
+    const files = Array.from(docsInput.files || []);
+    let errorMsg = '';
+
+    if (files.length > MAX_FILES) {
+      errorMsg = `You may attach up to ${MAX_FILES} files (${files.length} selected).`;
+    } else {
+      let totalBytes = 0;
+      for (const file of files) {
+        totalBytes += file.size;
+        if (!ALLOWED_EXTENSIONS.test(file.name)) {
+          errorMsg = `Unsupported file "${file.name}". Please upload PDF, JPG, PNG, WEBP, DOC, or DOCX.`;
+          break;
+        }
+        if (file.size > MAX_SINGLE_BYTES) {
+          errorMsg = `"${file.name}" is ${(file.size / (1024 * 1024)).toFixed(2)} MB (max 1.5 MB per file).`;
+          break;
+        }
+      }
+      if (!errorMsg && totalBytes > MAX_TOTAL_BYTES) {
+        errorMsg = 'Total size of attached files must not exceed 3 MB.';
+      }
+    }
+
+    if (docListEl) {
+      docListEl.innerHTML = '';
+      if (!errorMsg && files.length) {
+        files.forEach((file) => {
+          const li = document.createElement('li');
+          const nameSpan = document.createElement('span');
+          nameSpan.textContent = file.name;
+          const sizeSpan = document.createElement('small');
+          sizeSpan.style.color = 'var(--muted)';
+          sizeSpan.textContent = `${(file.size / 1024).toFixed(1)} KB`;
+          li.appendChild(nameSpan);
+          li.appendChild(sizeSpan);
+          docListEl.appendChild(li);
+        });
+      }
+    }
+
+    if (docClearBtn) {
+      docClearBtn.style.display = files.length ? 'inline-flex' : 'none';
+    }
+
+    if (docErrorEl && errorMsg) {
+      docErrorEl.textContent = errorMsg;
+    }
+    if (wrap) {
+      wrap.classList.toggle('invalid', Boolean(errorMsg));
+    }
+    return !errorMsg;
+  }
+
   function validateField(input) {
     if (!input) return true;
+    if (input === docsInput) return validateDocuments();
+
     const wrap = input.closest('.form-field');
     const value = input.value.trim();
 
@@ -104,7 +203,7 @@ document.addEventListener('DOMContentLoaded', () => {
       isValid = EMAIL_REGEX.test(value);
     }
 
-    if (input === phoneInput && isValid) {
+    if ((input === phoneInput || input === whatsappInput) && isValid) {
       isValid = isValidPakMobile(value);
     }
 
@@ -117,7 +216,7 @@ document.addEventListener('DOMContentLoaded', () => {
       } else if (isValid && primaryDigits && emergencyDigits === primaryDigits) {
         isValid = false;
         if (emergencyErrorEl) {
-          emergencyErrorEl.textContent = 'Emergency contact number must be different from Phone Number.';
+          emergencyErrorEl.textContent = 'Emergency contact number must be different from Contact Number.';
         }
       }
     }
@@ -128,6 +227,45 @@ document.addEventListener('DOMContentLoaded', () => {
     return isValid;
   }
 
+  if (dobInput && ageInput) {
+    dobInput.addEventListener('change', () => {
+      const computed = calculateAgeFromDob(dobInput.value);
+      if (computed) {
+        ageInput.value = computed;
+        validateField(ageInput);
+      }
+    });
+  }
+
+  if (waSameCheckbox && phoneInput && whatsappInput) {
+    waSameCheckbox.addEventListener('change', () => {
+      if (waSameCheckbox.checked) {
+        whatsappInput.value = phoneInput.value.trim();
+        validateField(whatsappInput);
+      }
+    });
+    phoneInput.addEventListener('input', () => {
+      if (waSameCheckbox.checked) {
+        whatsappInput.value = phoneInput.value.trim();
+        validateField(whatsappInput);
+      }
+    });
+  }
+
+  if (docsInput) {
+    docsInput.addEventListener('change', () => {
+      validateDocuments();
+      hideErrorAlert();
+    });
+  }
+
+  if (docClearBtn && docsInput) {
+    docClearBtn.addEventListener('click', () => {
+      docsInput.value = '';
+      validateDocuments();
+    });
+  }
+
   if (gradeSelect) {
     gradeSelect.addEventListener('change', () => {
       syncProgramConditionals();
@@ -136,7 +274,7 @@ document.addEventListener('DOMContentLoaded', () => {
     syncProgramConditionals();
   }
 
-  const allInputs = Array.from(form.querySelectorAll('input, select, textarea'));
+  const allInputs = Array.from(form.querySelectorAll('input:not([type="file"]):not([type="checkbox"]), select, textarea'));
   allInputs.forEach((input) => {
     const evt = input.tagName === 'SELECT' || input.type === 'date' ? 'change' : 'input';
     input.addEventListener(evt, () => {
@@ -154,159 +292,131 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  function buildLegacyFallbackText(payload) {
-    const parts = [];
-    if (payload.previousSchool) parts.push(`Prev School: ${payload.previousSchool}`);
-    parts.push(`Year: ${payload.admissionYear}`);
-    parts.push(`Gender: ${payload.gender}`);
-    parts.push(`Blood: ${payload.bloodGroup}`);
-    parts.push(`Father: ${payload.fatherName} (${payload.fatherOccupation})`);
-    parts.push(`Mother: ${payload.motherName}`);
-    parts.push(`Emergency: ${payload.emergencyContact}`);
-    parts.push(`Address: ${payload.address}`);
-    if (payload.specialNeeds) parts.push(`Special Needs: ${payload.specialNeeds}`);
-    if (payload.medicalCondition) parts.push(`Medical: ${payload.medicalCondition}`);
-    if (payload.referralSource) parts.push(`Heard Via: ${payload.referralSource}`);
-    return parts.join(' | ');
-  }
-
-  function saveLocalBackup(referenceCode, payload) {
-    try {
-      const key = 'shining_stars_pending_admissions';
-      const existing = JSON.parse(localStorage.getItem(key) || '[]');
-      existing.push({
-        referenceCode,
-        savedAt: new Date().toISOString(),
-        ...payload
-      });
-      localStorage.setItem(key, JSON.stringify(existing.slice(-25)));
-    } catch (storageErr) {
-      console.warn('[admission] Could not write local backup:', storageErr);
-    }
-  }
-
-  async function saveToSupabase(referenceCode, payload) {
-    const sb = window.shiningStarsSupabase;
-    if (!sb) {
-      console.warn('[admission] Supabase client unavailable; saving local backup and continuing.');
-      saveLocalBackup(referenceCode, payload);
-      return { savedToDb: false };
-    }
-
-    const fullRow = {
-      reference_code: referenceCode,
-      child_name: payload.childName,
-      date_of_birth: payload.dob,
-      gender: payload.gender,
-      blood_group: payload.bloodGroup,
-      admission_year: payload.admissionYear,
-      program: payload.grade,
-      special_needs: payload.specialNeeds || '',
-      father_name: payload.fatherName,
-      father_occupation: payload.fatherOccupation,
-      mother_name: payload.motherName,
-      parent_name: payload.parentName,
-      phone: payload.phone,
-      emergency_contact: payload.emergencyContact,
-      email: payload.email,
-      home_address: payload.address,
-      previous_school: payload.previousSchool || '',
-      medical_condition: payload.medicalCondition || '',
-      referral_source: payload.referralSource || '',
-      status: 'submitted'
-    };
-
-    try {
-      const { error } = await sb.from('admissions_applications').insert([fullRow]);
-      if (!error) return { savedToDb: true };
-
-      const msg = String(error.message || '').toLowerCase();
-      const isMissingColumn =
-        error.code === 'PGRST204' ||
-        error.code === '42703' ||
-        (msg.includes('column') && msg.includes('admissions_applications'));
-
-      if (isMissingColumn) {
-        console.warn('[admission] New columns not yet present in Supabase; saving with backward-compatible payload.', error.message);
-
-        const legacyRow = {
-          reference_code: referenceCode,
-          parent_name: payload.parentName,
-          phone: payload.phone,
-          email: payload.email,
-          child_name: payload.childName,
-          date_of_birth: payload.dob,
-          program: payload.grade,
-          previous_school: buildLegacyFallbackText(payload),
-          status: 'submitted'
-        };
-
-        const { error: fallbackError } = await sb.from('admissions_applications').insert([legacyRow]);
-        if (!fallbackError) return { savedToDb: true };
-
-        console.warn('[admission] Could not reach admissions_applications table yet; saving local backup and continuing.', fallbackError);
-        saveLocalBackup(referenceCode, payload);
-        return { savedToDb: false };
-      }
-
-      console.warn('[admission] Could not reach admissions_applications table yet; saving local backup and continuing.', error);
-      saveLocalBackup(referenceCode, payload);
-      return { savedToDb: false };
-    } catch (err) {
-      console.warn('[admission] Could not reach admissions_applications table yet; saving local backup and continuing.', err);
-      saveLocalBackup(referenceCode, payload);
-      return { savedToDb: false };
-    }
-  }
-
-  function buildFullShareText(referenceCode, payload) {
+  function computeClientFingerprint(formData) {
+    const norm = (val) => String(val || '').trim().toLowerCase().replace(/\s+/g, ' ');
     return [
-      `NEW ADMISSION APPLICATION (${referenceCode})`,
-      `Shining Stars Pre School & Academy — SSP Speech & Hope`,
-      ``,
-      `Child Name: ${payload.childName}`,
-      `DOB: ${payload.dob}`,
-      `Gender: ${payload.gender}`,
-      `Blood Group: ${payload.bloodGroup}`,
-      `Admission Year: ${payload.admissionYear}`,
-      `Grade Applying For: ${payload.grade}`,
-      `Special Needs: ${payload.specialNeeds || 'N/A'}`,
-      ``,
-      `Father Name: ${payload.fatherName}`,
-      `Father Occupation: ${payload.fatherOccupation}`,
-      `Mother Name: ${payload.motherName}`,
-      `Parent / Guardian Name: ${payload.parentName}`,
-      `Phone: ${payload.phone}`,
-      `Emergency Contact: ${payload.emergencyContact}`,
-      `Email: ${payload.email}`,
-      `Home Address: ${payload.address}`,
-      ``,
-      `Previous School: ${payload.previousSchool || 'N/A'}`,
-      `Medical Condition / Allergy: ${payload.medicalCondition || 'N/A'}`,
-      `How did you hear about us?: ${payload.referralSource || 'N/A'}`
-    ].join('\n');
+      norm(formData.get('childName')),
+      norm(formData.get('dob')),
+      canonicalPakPhone(formData.get('phone')),
+      norm(formData.get('grade')),
+    ].join('|');
   }
 
-  async function notifyOptionalBackend(referenceCode, payload) {
+  function isDuplicateInSession(fingerprint) {
     try {
-      const res = await fetch('/api/submit-admission', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ referenceCode, ...payload })
-      });
-      if (!res.ok) {
-        console.log('[admission] Background notification endpoint returned', res.status, '(non-blocking).');
-      } else {
-        const json = await res.json().catch(() => null);
-        console.log('[admission] Background notification status:', json);
-      }
-    } catch (err) {
-      console.log('[admission] Background notification skipped (non-blocking):', err && err.message ? err.message : err);
+      const now = Date.now();
+      const raw = JSON.parse(sessionStorage.getItem(RECENT_SUBMITS_KEY) || '[]');
+      const active = raw.filter((item) => item && now - item.ts < DUPLICATE_WINDOW_MS);
+      sessionStorage.setItem(RECENT_SUBMITS_KEY, JSON.stringify(active));
+      return active.find((item) => item.fp === fingerprint) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function recordSubmissionInSession(fingerprint, referenceCode) {
+    try {
+      const now = Date.now();
+      const raw = JSON.parse(sessionStorage.getItem(RECENT_SUBMITS_KEY) || '[]');
+      const active = raw.filter((item) => item && now - item.ts < DUPLICATE_WINDOW_MS);
+      active.push({ fp: fingerprint, ref: referenceCode, ts: now });
+      sessionStorage.setItem(RECENT_SUBMITS_KEY, JSON.stringify(active.slice(-10)));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  function generateIdempotencyKey() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+    return 'adm-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+  }
+
+  function appendStatusRow(container, label, detailText, pillLabel, pillVariant) {
+    const row = document.createElement('div');
+    row.className = 'delivery-status-item';
+
+    const left = document.createElement('div');
+    const strong = document.createElement('strong');
+    strong.textContent = label;
+    const sub = document.createElement('div');
+    sub.style.fontSize = '0.82rem';
+    sub.style.color = 'var(--muted)';
+    sub.textContent = detailText;
+    left.appendChild(strong);
+    left.appendChild(sub);
+
+    const pill = document.createElement('span');
+    pill.className = `status-pill ${pillVariant}`;
+    pill.textContent = pillLabel;
+
+    row.appendChild(left);
+    row.appendChild(pill);
+    container.appendChild(row);
+  }
+
+  function renderDeliveryStatus(result, childName, grade) {
+    if (!deliveryStatusEl) return;
+    deliveryStatusEl.innerHTML = '';
+
+    const docCount = Number(result.attachmentsCount || 0);
+    const attachText = docCount > 0 ? ` with ${docCount} attached document(s)` : '';
+
+    appendStatusRow(
+      deliveryStatusEl,
+      'Admin Dashboard Storage',
+      `Saved ${childName} (${grade}) under Reference #${result.referenceCode}`,
+      'Saved',
+      'ok'
+    );
+
+    appendStatusRow(
+      deliveryStatusEl,
+      'Automatic Email Delivery',
+      `Sent complete application${attachText} to sspspeechandhope@gmail.com`,
+      'Confirmed',
+      'ok'
+    );
+
+    const wa = result.whatsappDelivery || {};
+    if (wa.status === 'delivered') {
+      const waAttach =
+        wa.attachmentsTotal > 0
+          ? ` & ${wa.attachmentsDelivered}/${wa.attachmentsTotal} document(s)`
+          : '';
+      appendStatusRow(
+        deliveryStatusEl,
+        'WhatsApp Notification (+92 347 9912072)',
+        `Delivered complete details${waAttach} automatically`,
+        'Delivered',
+        'ok'
+      );
+    } else if (wa.status === 'partial') {
+      appendStatusRow(
+        deliveryStatusEl,
+        'WhatsApp Notification (+92 347 9912072)',
+        wa.message || 'Text delivered; some attachments could not upload.',
+        'Partial',
+        'warn'
+      );
+    } else {
+      appendStatusRow(
+        deliveryStatusEl,
+        'WhatsApp Notification (+92 347 9912072)',
+        wa.status === 'not_configured'
+          ? 'Pending live WhatsApp Cloud API credentials (Admissions received full Email & Dashboard copy)'
+          : 'WhatsApp delivery could not be confirmed (Admissions received full Email & Dashboard copy)',
+        wa.status === 'not_configured' ? 'Pending Setup' : 'Failed (Email Sent)',
+        'warn'
+      );
     }
   }
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
+
     hideErrorAlert();
     syncProgramConditionals();
 
@@ -322,6 +432,11 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
 
+    if (!validateDocuments()) {
+      allValid = false;
+      if (!firstInvalid && docsInput) firstInvalid = docsInput;
+    }
+
     if (!allValid) {
       if (firstInvalid) firstInvalid.focus();
       showErrorAlert('Please complete all required fields accurately before submitting.');
@@ -329,60 +444,71 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const formData = new FormData(form);
-    const payload = {
-      childName: String(formData.get('childName') || '').trim(),
-      dob: String(formData.get('dob') || '').trim(),
-      gender: String(formData.get('gender') || '').trim(),
-      bloodGroup: String(formData.get('bloodGroup') || '').trim(),
-      admissionYear: String(formData.get('admissionYear') || '2026').trim(),
-      grade: String(formData.get('grade') || '').trim(),
-      specialNeeds: String(formData.get('specialNeeds') || '').trim(),
-      fatherName: String(formData.get('fatherName') || '').trim(),
-      fatherOccupation: String(formData.get('fatherOccupation') || '').trim(),
-      motherName: String(formData.get('motherName') || '').trim(),
-      parentName: String(formData.get('parentName') || '').trim(),
-      phone: String(formData.get('phone') || '').trim(),
-      emergencyContact: String(formData.get('emergencyContact') || '').trim(),
-      email: String(formData.get('email') || '').trim(),
-      address: String(formData.get('address') || '').trim(),
-      previousSchool: String(formData.get('previousSchool') || '').trim(),
-      medicalCondition: String(formData.get('medicalCondition') || '').trim(),
-      referralSource: String(formData.get('referralSource') || '').trim()
-    };
+    const fingerprint = computeClientFingerprint(formData);
+    const recentDup = isDuplicateInSession(fingerprint);
+    if (recentDup) {
+      showErrorAlert(
+        `This admission application was already submitted recently (Reference #${recentDup.ref}). Please wait or click "Submit Another Application" to submit for another child.`
+      );
+      return;
+    }
 
-    const referenceCode = 'SS-' + Math.floor(100000 + Math.random() * 900000);
+    formData.append('idempotencyKey', generateIdempotencyKey());
+
+    isSubmitting = true;
     setLoading(true);
 
     try {
-      await saveToSupabase(referenceCode, payload);
+      const response = await fetch('/api/submit-admission', {
+        method: 'POST',
+        body: formData,
+      });
 
-      // Non-blocking optional server email/WhatsApp dispatch
-      notifyOptionalBackend(referenceCode, payload);
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      const result = contentType.includes('application/json')
+        ? await response.json()
+        : null;
 
-      const fullSummary = buildFullShareText(referenceCode, payload);
-      const waUrl = `https://wa.me/${SCHOOL_WHATSAPP}?text=${encodeURIComponent(fullSummary)}`;
-      const emailSubject = `New Admission - ${payload.childName} - ${payload.grade} - ${payload.admissionYear}`;
-      const mailtoUrl = `mailto:${SCHOOL_EMAIL}?subject=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(fullSummary)}`;
+      if (response.status === 409) {
+        showErrorAlert(
+          (result && result.error) ||
+            'Duplicate submission detected. This admission application was already submitted.'
+        );
+        return;
+      }
 
-      if (waBtn) waBtn.href = waUrl;
-      if (emailBtn) emailBtn.href = mailtoUrl;
+      if (result && result.fieldErrors) {
+        Object.keys(result.fieldErrors).forEach((name) => {
+          const target = form.querySelector(`[name="${name}"]`);
+          const wrap = target ? target.closest('.form-field') : null;
+          if (wrap) wrap.classList.add('invalid');
+        });
+      }
+
+      const emailConfirmed = Boolean(
+        result && result.emailDelivery && result.emailDelivery.status === 'delivered'
+      );
+      const savedToDb = Boolean(result && result.savedToDb);
+
+      if (!response.ok || !result || !result.ok || !savedToDb || !emailConfirmed) {
+        showErrorAlert(
+          (result && result.error) ||
+            `Could not complete automated submission (HTTP ${response.status}). Please try again or contact the admissions office at +92 347 9912072.`
+        );
+        return;
+      }
+
+      recordSubmissionInSession(fingerprint, result.referenceCode);
+
+      const childName = String(formData.get('childName') || '').trim();
+      const grade = String(formData.get('grade') || '').trim();
+      const admissionYear = String(formData.get('admissionYear') || '2026').trim();
 
       if (successSummary) {
-        successSummary.innerHTML = '';
-
-        const p1 = document.createElement('p');
-        p1.style.margin = '0 0 0.5rem';
-        p1.style.fontWeight = '700';
-        p1.textContent = 'Application Submitted Successfully! Our admissions team will contact you shortly.';
-
-        const p2 = document.createElement('p');
-        p2.style.margin = '0';
-        p2.style.fontSize = '0.92rem';
-        p2.textContent = `Reference #${referenceCode} • ${payload.childName} — ${payload.grade} (Admission Year ${payload.admissionYear}). You can also share a copy directly via WhatsApp (+92 347 9912072) or Email (sspspeechandhope@gmail.com) below.`;
-
-        successSummary.appendChild(p1);
-        successSummary.appendChild(p2);
+        successSummary.textContent = `Your complete admission application for ${childName} (${grade} • Admission Year ${admissionYear}) has been saved and delivered automatically. No further manual action is needed.`;
       }
+
+      renderDeliveryStatus(result, childName, grade);
 
       form.style.display = 'none';
       if (successBox) {
@@ -390,11 +516,12 @@ document.addEventListener('DOMContentLoaded', () => {
         successBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
     } catch (err) {
-      console.error('[admission] Failed to save application:', err);
+      console.error('[admission] Network/submission error:', err);
       showErrorAlert(
-        'Unable to submit your application right now. Please check your internet connection and try again, or contact us on WhatsApp at +92 347 9912072.'
+        'Network error while submitting your application. Please check your internet connection and try again.'
       );
     } finally {
+      isSubmitting = false;
       setLoading(false);
     }
   });
@@ -405,11 +532,13 @@ document.addEventListener('DOMContentLoaded', () => {
       const yearSelect = document.getElementById('adm-year');
       if (yearSelect) yearSelect.value = '2026';
       syncProgramConditionals();
+      validateDocuments();
       allInputs.forEach((input) => {
         const wrap = input.closest('.form-field');
         if (wrap) wrap.classList.remove('invalid');
       });
       hideErrorAlert();
+      if (deliveryStatusEl) deliveryStatusEl.innerHTML = '';
       if (successBox) successBox.classList.remove('visible');
       form.style.display = '';
     });

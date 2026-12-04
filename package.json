@@ -1,5 +1,8 @@
 {
   "name": "shining-stars-academy",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "dependencies": {
+    "nodemailer": "^6.9.16"
+  }
 }

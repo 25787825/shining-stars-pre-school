@@ -1,32 +1,55 @@
 /**
  * Vercel Serverless Function: POST /api/submit-admission
- * Runs on Node.js Fluid Compute (zero external npm packages required).
+ * Runs on Node.js Fluid Compute.
  *
- * Non-blocking automated Email (Resend) + WhatsApp (Meta Cloud API) helper:
- *   - If environment variables are missing, logs a message cleanly and returns HTTP 200
- *     so parent admission submissions are never blocked.
- *   - School Admin Email default: sspspeechandhope@gmail.com
- *   - School WhatsApp default: 923479912072 (+92 347 9912072)
+ * Automated Admission Processing:
+ *   1. Validates all form fields & uploaded document attachments (multipart/form-data or JSON).
+ *   2. Checks Supabase `public.admissions_applications` for recent duplicate submissions.
+ *   3. Simultaneously delivers the complete application + document attachments to:
+ *        - School Email (sspspeechandhope@gmail.com) via Resend API OR Nodemailer SMTP
+ *        - School WhatsApp (+92 347 9912072) via Official Meta WhatsApp Business Cloud API
+ *   4. Saves complete application + delivery statuses into Supabase `public.admissions_applications`
+ *      for the Admin Dashboard.
+ *   5. Returns HTTP 200 ONLY when BOTH Database Save AND Email Delivery succeed, plus
+ *      transparent WhatsApp delivery status.
  */
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_FILES = 3;
+const MAX_SINGLE_FILE_BYTES = 1.5 * 1024 * 1024;
+const MAX_TOTAL_FILE_BYTES = 3 * 1024 * 1024;
+const ALLOWED_MIME_TYPES = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+const ALLOWED_EXTENSIONS = /\.(pdf|jpe?g|png|webp|docx?)$/i;
 
 const REQUIRED_FIELDS = [
   { key: 'childName', label: "Child's Full Name" },
   { key: 'dob', label: 'Date of Birth' },
+  { key: 'childAge', label: "Child's Age" },
   { key: 'gender', label: 'Gender' },
   { key: 'bloodGroup', label: 'Blood Group' },
   { key: 'admissionYear', label: 'Admission Year' },
-  { key: 'grade', label: 'Grade Applying For' },
+  { key: 'grade', label: 'Required Program / Grade' },
   { key: 'fatherName', label: "Father's Name" },
   { key: 'fatherOccupation', label: "Father's Occupation" },
   { key: 'motherName', label: "Mother's Name" },
   { key: 'parentName', label: 'Parent / Guardian Name' },
-  { key: 'phone', label: 'Phone Number' },
+  { key: 'phone', label: 'Contact Number' },
+  { key: 'whatsappNumber', label: 'WhatsApp Number' },
   { key: 'emergencyContact', label: 'Emergency Contact No' },
   { key: 'email', label: 'Email Address' },
   { key: 'address', label: 'Home Address' },
 ];
+
+const DEFAULT_SUPABASE_URL = 'https://ctrdlxdipgynkptvwhdu.supabase.co';
+const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_hSdpdbr4YNhKjo99TFTgew_Cpanymhh';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -37,30 +60,87 @@ function escapeHtml(value) {
     .replaceAll("'", '&#39;');
 }
 
-function strVal(body, key, fallback = '') {
-  return body && typeof body[key] === 'string' ? body[key].trim() : fallback;
+function canonicalPakPhone(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.startsWith('923') && digits.length === 12) return '0' + digits.slice(2);
+  if (digits.startsWith('00923') && digits.length === 14) return '0' + digits.slice(4);
+  return digits;
 }
 
-function normalizeAndValidate(body) {
+function isValidPakMobile(raw) {
+  return /^03\d{9}$/.test(canonicalPakPhone(raw));
+}
+
+function normalizeText(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function computeFingerprint(fields) {
+  return [
+    normalizeText(fields.childName),
+    normalizeText(fields.dob),
+    canonicalPakPhone(fields.phone),
+    normalizeText(fields.grade),
+  ].join('|');
+}
+
+async function parseIncomingRequest(request) {
+  const contentType = (request.headers.get('content-type') || '').toLowerCase();
+
+  if (contentType.includes('multipart/form-data')) {
+    const formData = await request.formData();
+    const raw = {};
+    const files = [];
+
+    for (const [key, value] of formData.entries()) {
+      if (typeof value === 'string') {
+        raw[key] = value;
+      } else if (value && typeof value.arrayBuffer === 'function' && value.size > 0) {
+        const buffer = Buffer.from(await value.arrayBuffer());
+        files.push({
+          name: value.name || 'document',
+          type: value.type || 'application/octet-stream',
+          size: buffer.length,
+          buffer,
+        });
+      }
+    }
+    return { raw, files };
+  }
+
+  const body = await request.json();
+  return { raw: body || {}, files: [] };
+}
+
+function validateSubmission(raw, files) {
+  const str = (key, fallback = '') =>
+    raw && typeof raw[key] === 'string' ? raw[key].trim() : fallback;
+
   const fields = {
-    childName: strVal(body, 'childName'),
-    dob: strVal(body, 'dob'),
-    gender: strVal(body, 'gender'),
-    bloodGroup: strVal(body, 'bloodGroup'),
-    admissionYear: strVal(body, 'admissionYear', '2026'),
-    grade: strVal(body, 'grade'),
-    specialNeeds: strVal(body, 'specialNeeds'),
-    fatherName: strVal(body, 'fatherName'),
-    fatherOccupation: strVal(body, 'fatherOccupation'),
-    motherName: strVal(body, 'motherName'),
-    parentName: strVal(body, 'parentName'),
-    phone: strVal(body, 'phone'),
-    emergencyContact: strVal(body, 'emergencyContact'),
-    email: strVal(body, 'email'),
-    address: strVal(body, 'address'),
-    previousSchool: strVal(body, 'previousSchool'),
-    medicalCondition: strVal(body, 'medicalCondition'),
-    referralSource: strVal(body, 'referralSource'),
+    childName: str('childName'),
+    dob: str('dob'),
+    childAge: str('childAge'),
+    gender: str('gender'),
+    bloodGroup: str('bloodGroup'),
+    admissionYear: str('admissionYear', '2026'),
+    grade: str('grade'),
+    specialNeeds: str('specialNeeds'),
+    fatherName: str('fatherName'),
+    fatherOccupation: str('fatherOccupation'),
+    motherName: str('motherName'),
+    parentName: str('parentName'),
+    phone: str('phone'),
+    whatsappNumber: str('whatsappNumber'),
+    emergencyContact: str('emergencyContact'),
+    email: str('email'),
+    address: str('address'),
+    previousSchool: str('previousSchool'),
+    medicalCondition: str('medicalCondition'),
+    referralSource: str('referralSource'),
+    idempotencyKey: str('idempotencyKey'),
   };
 
   const fieldErrors = {};
@@ -78,35 +158,85 @@ function normalizeAndValidate(body) {
     fieldErrors.email = 'Please provide a valid email address.';
   }
 
+  if (fields.phone && !isValidPakMobile(fields.phone)) {
+    fieldErrors.phone = 'Please provide a valid Pakistani mobile number (03xx-xxxxxxx).';
+  }
+
+  if (fields.whatsappNumber && !isValidPakMobile(fields.whatsappNumber)) {
+    fieldErrors.whatsappNumber = 'Please provide a valid Pakistani WhatsApp number (03xx-xxxxxxx).';
+  }
+
+  const phoneDigits = canonicalPakPhone(fields.phone);
+  const emergencyDigits = canonicalPakPhone(fields.emergencyContact);
+  if (fields.emergencyContact && emergencyDigits.length < 10) {
+    fieldErrors.emergencyContact = 'Please provide a valid emergency contact number.';
+  } else if (phoneDigits && emergencyDigits && phoneDigits === emergencyDigits) {
+    fieldErrors.emergencyContact = 'Emergency contact number must be different from Contact Number.';
+  }
+
+  if (files.length > MAX_FILES) {
+    fieldErrors.documents = `You can upload at most ${MAX_FILES} documents.`;
+  } else {
+    let totalBytes = 0;
+    for (const file of files) {
+      totalBytes += file.size;
+      const mimeOk = ALLOWED_MIME_TYPES.has(file.type.toLowerCase());
+      const extOk = ALLOWED_EXTENSIONS.test(file.name);
+      if (!mimeOk && !extOk) {
+        fieldErrors.documents = `Unsupported file type: ${file.name}. Allowed: PDF, JPG, PNG, WEBP, DOC, DOCX.`;
+        break;
+      }
+      if (file.size > MAX_SINGLE_FILE_BYTES) {
+        fieldErrors.documents = `File "${file.name}" exceeds the 1.5 MB limit.`;
+        break;
+      }
+    }
+    if (!fieldErrors.documents && totalBytes > MAX_TOTAL_FILE_BYTES) {
+      fieldErrors.documents = 'Total attachment size must not exceed 3 MB.';
+    }
+  }
+
   return { fields, fieldErrors, isValid: Object.keys(fieldErrors).length === 0 };
 }
 
-function buildAdmissionMessages(fields, referenceCode, submittedAt) {
+function buildAdmissionMessages(fields, files, referenceCode, submittedAt) {
+  const docNames = files.length
+    ? files.map((f) => `${f.name} (${(f.size / 1024).toFixed(0)} KB)`).join(', ')
+    : 'None attached';
+
   const plainText = [
-    `NEW ADMISSION APPLICATION (${referenceCode})`,
-    `Shining Stars Pre School & Academy — SSP Speech & Hope`,
+    `*NEW ADMISSION APPLICATION — ${referenceCode}*`,
+    `Shining Stars Pre School & Academy (SSP Speech & Hope)`,
     `Submitted: ${submittedAt}`,
     ``,
-    `Child Name: ${fields.childName}`,
-    `DOB: ${fields.dob}`,
-    `Gender: ${fields.gender}`,
-    `Blood Group: ${fields.bloodGroup}`,
-    `Admission Year: ${fields.admissionYear}`,
-    `Grade Applying For: ${fields.grade}`,
-    `Special Needs: ${fields.specialNeeds || 'N/A'}`,
+    `*1. Child Information*`,
+    `• Child Name: ${fields.childName}`,
+    `• Date of Birth: ${fields.dob}`,
+    `• Age: ${fields.childAge}`,
+    `• Gender: ${fields.gender}`,
+    `• Blood Group: ${fields.bloodGroup}`,
+    `• Admission Year: ${fields.admissionYear}`,
     ``,
-    `Father Name: ${fields.fatherName}`,
-    `Father Occupation: ${fields.fatherOccupation}`,
-    `Mother Name: ${fields.motherName}`,
-    `Parent / Guardian Name: ${fields.parentName}`,
-    `Phone: ${fields.phone}`,
-    `Emergency Contact: ${fields.emergencyContact}`,
-    `Email: ${fields.email}`,
-    `Home Address: ${fields.address}`,
+    `*2. Program / Class*`,
+    `• Required Program / Grade: ${fields.grade}`,
+    `• Special Needs / Support Required: ${fields.specialNeeds || 'N/A'}`,
     ``,
-    `Previous School: ${fields.previousSchool || 'N/A'}`,
-    `Medical Condition / Allergy: ${fields.medicalCondition || 'N/A'}`,
-    `How did you hear about us?: ${fields.referralSource || 'N/A'}`,
+    `*3. Parent / Guardian Information*`,
+    `• Father Name: ${fields.fatherName}`,
+    `• Father Occupation: ${fields.fatherOccupation}`,
+    `• Mother Name: ${fields.motherName}`,
+    `• Parent / Guardian Name: ${fields.parentName}`,
+    `• Contact Number: ${fields.phone}`,
+    `• WhatsApp Number: ${fields.whatsappNumber}`,
+    `• Emergency Contact: ${fields.emergencyContact}`,
+    `• Email Address: ${fields.email}`,
+    `• Home Address: ${fields.address}`,
+    ``,
+    `*4. History & Supporting Documents*`,
+    `• Previous School: ${fields.previousSchool || 'N/A'}`,
+    `• Medical / Developmental History: ${fields.medicalCondition || 'None reported'}`,
+    `• How Heard About Us: ${fields.referralSource || 'N/A'}`,
+    `• Attached Documents: ${docNames}`,
   ].join('\n');
 
   const rows = [
@@ -114,22 +244,25 @@ function buildAdmissionMessages(fields, referenceCode, submittedAt) {
     ['Submitted At', submittedAt],
     ["Child's Full Name", fields.childName],
     ['Date of Birth', fields.dob],
+    ["Child's Age", fields.childAge],
     ['Gender', fields.gender],
     ['Blood Group', fields.bloodGroup],
     ['Admission Year', fields.admissionYear],
-    ['Grade Applying For', fields.grade],
+    ['Required Program / Grade', fields.grade],
     ['Special Needs / Support Required', fields.specialNeeds || 'N/A'],
     ["Father's Name", fields.fatherName],
     ["Father's Occupation", fields.fatherOccupation],
     ["Mother's Name", fields.motherName],
     ['Parent / Guardian Name', fields.parentName],
-    ['Phone Number', fields.phone],
+    ['Contact Number', fields.phone],
+    ['WhatsApp Number', fields.whatsappNumber],
     ['Emergency Contact No', fields.emergencyContact],
     ['Email Address', fields.email],
     ['Home Address', fields.address],
     ['Previous School', fields.previousSchool || 'N/A'],
-    ['Medical Condition / Allergy', fields.medicalCondition || 'N/A'],
+    ['Medical / Developmental History', fields.medicalCondition || 'None reported'],
     ['How did you hear about us?', fields.referralSource || 'N/A'],
+    ['Uploaded Documents', docNames],
   ]
     .map(
       ([label, val]) => `
@@ -141,10 +274,10 @@ function buildAdmissionMessages(fields, referenceCode, submittedAt) {
     .join('');
 
   const htmlBody = `
-    <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:660px;margin:0 auto;background:#ffffff;border:1px solid #dce5f2;border-radius:14px;overflow:hidden;">
+    <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:680px;margin:0 auto;background:#ffffff;border:1px solid #dce5f2;border-radius:14px;overflow:hidden;">
       <div style="background:#14284b;color:#ffffff;padding:22px 24px;">
         <p style="margin:0;font-size:12px;letter-spacing:1.5px;text-transform:uppercase;color:#ffc845;font-weight:700;">Shining Stars Pre School &amp; Academy • SSP Speech &amp; Hope</p>
-        <h1 style="margin:6px 0 0;font-size:20px;">New Online Admission Application</h1>
+        <h1 style="margin:6px 0 0;font-size:20px;">New Online Admission Application (${escapeHtml(referenceCode)})</h1>
       </div>
       <div style="padding:20px 24px;">
         <table style="width:100%;border-collapse:collapse;font-size:14px;line-height:1.5;">
@@ -152,67 +285,236 @@ function buildAdmissionMessages(fields, referenceCode, submittedAt) {
         </table>
       </div>
       <div style="background:#f6f9fd;padding:14px 24px;font-size:12px;color:#5a6b84;">
-        Sent from Admissions Portal • WhatsApp: +92 347 9912072 • Email: sspspeechandhope@gmail.com
+        Delivered automatically from Admissions Portal • WhatsApp: +92 347 9912072 • Email: sspspeechandhope@gmail.com
       </div>
     </div>
   `.trim();
 
-  return { plainText, htmlBody };
+  return { plainText, htmlBody, docNames };
 }
 
-async function sendAdminEmail({ fields, plainText, htmlBody }) {
-  const apiKey = process.env.RESEND_API_KEY;
-  const fromEmail = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
-  const toEmail = process.env.SCHOOL_ADMIN_EMAIL || 'sspspeechandhope@gmail.com';
-
-  if (!apiKey) {
-    console.log('[submit-admission] RESEND_API_KEY not configured — skipping automated email.');
-    return { skipped: true };
-  }
-
-  const res = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
+function getSupabaseHeaders() {
+  const url = process.env.SUPABASE_URL || DEFAULT_SUPABASE_URL;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+  const apiKey = serviceKey || process.env.SUPABASE_ANON_KEY || DEFAULT_SUPABASE_ANON_KEY;
+  return {
+    url,
+    hasServiceRole: Boolean(serviceKey),
     headers: {
+      apikey: apiKey,
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      from: fromEmail,
-      to: [toEmail],
-      reply_to: fields.email,
-      subject: `New Admission - ${fields.childName} - ${fields.grade} - ${fields.admissionYear}`,
+  };
+}
+
+async function checkRecentDuplicate(fingerprint) {
+  const { url, hasServiceRole, headers } = getSupabaseHeaders();
+  if (!hasServiceRole || !fingerprint) return false;
+
+  const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+  const queryUrl =
+    `${url}/rest/v1/admissions_applications` +
+    `?select=id,reference_code,created_at` +
+    `&submission_fingerprint=eq.${encodeURIComponent(fingerprint)}` +
+    `&created_at=gte.${encodeURIComponent(fiveMinAgo)}` +
+    `&limit=1`;
+
+  try {
+    const res = await fetch(queryUrl, { headers });
+    if (!res.ok) return false;
+    const rows = await res.json();
+    return Array.isArray(rows) && rows.length > 0;
+  } catch (err) {
+    console.error('[submit-admission] Duplicate check skipped:', err);
+    return false;
+  }
+}
+
+async function sendAdminEmail({ fields, files, referenceCode, plainText, htmlBody }) {
+  const toEmail = process.env.SCHOOL_ADMIN_EMAIL || 'sspspeechandhope@gmail.com';
+  const subject = `New Admission [${referenceCode}] - ${fields.childName} - ${fields.grade} - ${fields.admissionYear}`;
+
+  const resendKey = process.env.RESEND_API_KEY;
+  if (resendKey) {
+    const fromEmail = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
+    const attachments = files.map((file) => ({
+      filename: file.name,
+      content: file.buffer.toString('base64'),
+    }));
+
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [toEmail],
+        reply_to: fields.email,
+        subject,
+        text: plainText,
+        html: htmlBody,
+        ...(attachments.length ? { attachments } : {}),
+      }),
+    });
+
+    if (!res.ok) {
+      const details = await res.text();
+      throw new Error(`Resend API error (${res.status}): ${details}`);
+    }
+
+    const data = await res.json();
+    return {
+      status: 'delivered',
+      provider: 'resend',
+      messageId: data?.id || null,
+      attachmentsSent: attachments.length,
+    };
+  }
+
+  const smtpUser = process.env.SMTP_USER;
+  const smtpPass = process.env.SMTP_PASS;
+  if (smtpUser && smtpPass) {
+    const { default: nodemailer } = await import('nodemailer');
+    const smtpHost = process.env.SMTP_HOST || 'smtp.gmail.com';
+    const smtpPort = Number(process.env.SMTP_PORT || 465);
+    const smtpSecure = process.env.SMTP_SECURE ? process.env.SMTP_SECURE !== 'false' : smtpPort === 465;
+    const smtpFrom = process.env.SMTP_FROM || `Shining Stars Admissions <${smtpUser}>`;
+
+    const transporter = nodemailer.createTransport({
+      host: smtpHost,
+      port: smtpPort,
+      secure: smtpSecure,
+      auth: {
+        user: smtpUser,
+        pass: smtpPass,
+      },
+    });
+
+    const info = await transporter.sendMail({
+      from: smtpFrom,
+      to: toEmail,
+      replyTo: fields.email,
+      subject,
       text: plainText,
       html: htmlBody,
-    }),
+      attachments: files.map((file) => ({
+        filename: file.name,
+        content: file.buffer,
+        contentType: file.type,
+      })),
+    });
+
+    return {
+      status: 'delivered',
+      provider: 'smtp',
+      messageId: info?.messageId || null,
+      attachmentsSent: files.length,
+    };
+  }
+
+  return {
+    status: 'not_configured',
+    error: 'Email service credentials (RESEND_API_KEY or SMTP_USER/SMTP_PASS) are not configured on the server.',
+  };
+}
+
+async function uploadWhatsAppMedia({ endpointBase, token, file }) {
+  const form = new FormData();
+  form.append('messaging_product', 'whatsapp');
+  form.append('type', file.type);
+  const blob = new Blob([file.buffer], { type: file.type });
+  form.append('file', blob, file.name);
+
+  const res = await fetch(`${endpointBase}/media`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: form,
   });
 
   if (!res.ok) {
     const details = await res.text();
-    throw new Error(`Resend API error (${res.status}): ${details}`);
+    throw new Error(`WhatsApp media upload error (${res.status}): ${details}`);
   }
 
-  return res.json();
+  const data = await res.json();
+  if (!data?.id) {
+    throw new Error('WhatsApp media upload did not return a media ID.');
+  }
+  return data.id;
 }
 
-async function sendSchoolWhatsApp({ plainText }) {
-  const token = process.env.WHATSAPP_ACCESS_TOKEN;
-  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-  const toNumber = (process.env.SCHOOL_WHATSAPP_TO || '923479912072').replace(/\D/g, '');
-  const apiVersion = process.env.WHATSAPP_API_VERSION || 'v21.0';
-
-  if (!token || !phoneNumberId || !toNumber) {
-    console.log('[submit-admission] WhatsApp Cloud API env vars not configured — skipping automated WhatsApp.');
-    return { skipped: true };
-  }
-
-  const endpoint = `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`;
-  const res = await fetch(endpoint, {
+async function sendWhatsAppMessage({ endpointBase, token, payload }) {
+  const res = await fetch(`${endpointBase}/messages`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
+    body: JSON.stringify(payload),
+  });
+
+  if (!res.ok) {
+    const details = await res.text();
+    throw new Error(`WhatsApp Cloud API error (${res.status}): ${details}`);
+  }
+  return res.json();
+}
+
+async function sendSchoolWhatsApp({ fields, files, referenceCode, plainText }) {
+  const token = process.env.WHATSAPP_ACCESS_TOKEN;
+  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  const toNumber = (process.env.SCHOOL_WHATSAPP_TO || '923479912072').replace(/\D/g, '');
+  const apiVersion = process.env.WHATSAPP_API_VERSION || 'v21.0';
+  const templateName = (process.env.WHATSAPP_TEMPLATE_NAME || '').trim();
+
+  if (!token || !phoneNumberId || !toNumber) {
+    return {
+      status: 'not_configured',
+      message: 'WhatsApp Business Cloud API credentials are not configured on the server.',
+      attachmentsDelivered: 0,
+      attachmentsTotal: files.length,
+    };
+  }
+
+  const endpointBase = `https://graph.facebook.com/${apiVersion}/${phoneNumberId}`;
+
+  if (templateName) {
+    await sendWhatsAppMessage({
+      endpointBase,
+      token,
+      payload: {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: toNumber,
+        type: 'template',
+        template: {
+          name: templateName,
+          language: { code: 'en' },
+          components: [
+            {
+              type: 'body',
+              parameters: [
+                { type: 'text', text: referenceCode },
+                { type: 'text', text: fields.childName },
+                { type: 'text', text: fields.grade },
+                { type: 'text', text: fields.phone },
+              ],
+            },
+          ],
+        },
+      },
+    });
+  }
+
+  const textRes = await sendWhatsAppMessage({
+    endpointBase,
+    token,
+    payload: {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
       to: toNumber,
@@ -221,15 +523,162 @@ async function sendSchoolWhatsApp({ plainText }) {
         preview_url: false,
         body: plainText,
       },
-    }),
+    },
   });
 
-  if (!res.ok) {
-    const details = await res.text();
-    throw new Error(`WhatsApp Cloud API error (${res.status}): ${details}`);
+  let attachmentsDelivered = 0;
+  const attachmentErrors = [];
+
+  for (const file of files) {
+    try {
+      const mediaId = await uploadWhatsAppMedia({ endpointBase, token, file });
+      const isImage = /^image\/(jpeg|jpg|png|webp)$/i.test(file.type);
+      const caption = `Admission Doc (${referenceCode}) - ${fields.childName}: ${file.name}`;
+
+      await sendWhatsAppMessage({
+        endpointBase,
+        token,
+        payload: isImage
+          ? {
+              messaging_product: 'whatsapp',
+              recipient_type: 'individual',
+              to: toNumber,
+              type: 'image',
+              image: { id: mediaId, caption },
+            }
+          : {
+              messaging_product: 'whatsapp',
+              recipient_type: 'individual',
+              to: toNumber,
+              type: 'document',
+              document: { id: mediaId, filename: file.name, caption },
+            },
+      });
+      attachmentsDelivered += 1;
+    } catch (err) {
+      console.error(`[submit-admission] WhatsApp attachment error (${file.name}):`, err);
+      attachmentErrors.push(file.name);
+    }
   }
 
-  return res.json();
+  const allAttachmentsOk = attachmentsDelivered === files.length;
+  return {
+    status: allAttachmentsOk ? 'delivered' : 'partial',
+    messageId: textRes?.messages?.[0]?.id || null,
+    attachmentsDelivered,
+    attachmentsTotal: files.length,
+    message: allAttachmentsOk
+      ? 'Complete application and attachments delivered to +92 347 9912072.'
+      : `Application summary delivered to +92 347 9912072, but ${attachmentErrors.length} attachment(s) failed to upload.`,
+  };
+}
+
+async function saveApplicationToSupabase({
+  referenceCode,
+  fields,
+  docNames,
+  fingerprint,
+  emailStatusLabel,
+  whatsappStatusLabel,
+}) {
+  const { url, headers } = getSupabaseHeaders();
+  const endpoint = `${url}/rest/v1/admissions_applications`;
+
+  const fullRow = {
+    reference_code: referenceCode,
+    child_name: fields.childName,
+    date_of_birth: fields.dob,
+    child_age: fields.childAge,
+    gender: fields.gender,
+    blood_group: fields.bloodGroup,
+    admission_year: fields.admissionYear,
+    program: fields.grade,
+    special_needs: fields.specialNeeds || '',
+    father_name: fields.fatherName,
+    father_occupation: fields.fatherOccupation,
+    mother_name: fields.motherName,
+    parent_name: fields.parentName,
+    phone: fields.phone,
+    whatsapp_number: fields.whatsappNumber,
+    emergency_contact: fields.emergencyContact,
+    email: fields.email,
+    home_address: fields.address,
+    previous_school: fields.previousSchool || '',
+    medical_condition: fields.medicalCondition || '',
+    referral_source: fields.referralSource || '',
+    uploaded_documents: docNames,
+    email_delivery_status: emailStatusLabel,
+    whatsapp_delivery_status: whatsappStatusLabel,
+    submission_fingerprint: fingerprint,
+    status: 'submitted',
+  };
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      ...headers,
+      Prefer: 'return=minimal',
+    },
+    body: JSON.stringify([fullRow]),
+  });
+
+  if (res.ok) {
+    return { savedToDb: true };
+  }
+
+  const errText = await res.text();
+  if (errText.includes('23505')) {
+    return { savedToDb: false, duplicate: true, error: 'Duplicate reference code.' };
+  }
+
+  const lower = errText.toLowerCase();
+  if (lower.includes('pgrst204') || lower.includes('42703') || lower.includes('column')) {
+    console.warn('[submit-admission] Falling back to legacy Supabase columns:', errText);
+    const legacyRow = {
+      reference_code: referenceCode,
+      parent_name: fields.parentName,
+      phone: fields.phone,
+      email: fields.email,
+      child_name: fields.childName,
+      date_of_birth: fields.dob,
+      program: fields.grade,
+      previous_school: [
+        fields.previousSchool ? `Prev: ${fields.previousSchool}` : '',
+        `Age: ${fields.childAge}`,
+        `WhatsApp: ${fields.whatsappNumber}`,
+        `Gender: ${fields.gender}`,
+        `Blood: ${fields.bloodGroup}`,
+        `Year: ${fields.admissionYear}`,
+        `Father: ${fields.fatherName} (${fields.fatherOccupation})`,
+        `Mother: ${fields.motherName}`,
+        `Emergency: ${fields.emergencyContact}`,
+        `Address: ${fields.address}`,
+        fields.specialNeeds ? `Special Needs: ${fields.specialNeeds}` : '',
+        fields.medicalCondition ? `Medical: ${fields.medicalCondition}` : '',
+        `Docs: ${docNames}`,
+      ]
+        .filter(Boolean)
+        .join(' | '),
+      status: 'submitted',
+    };
+
+    const legacyRes = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify([legacyRow]),
+    });
+
+    if (legacyRes.ok) {
+      return { savedToDb: true, usedLegacyFallback: true };
+    }
+    const legacyErr = await legacyRes.text();
+    throw new Error(`Supabase legacy insert failed (${legacyRes.status}): ${legacyErr}`);
+  }
+
+  throw new Error(`Supabase insert failed (${res.status}): ${errText}`);
 }
 
 export async function OPTIONS() {
@@ -240,56 +689,158 @@ export async function OPTIONS() {
 }
 
 export async function POST(request) {
-  let body;
+  let raw;
+  let files;
   try {
-    body = await request.json();
+    ({ raw, files } = await parseIncomingRequest(request));
   } catch {
     return Response.json(
-      { ok: false, error: 'Invalid JSON request payload.' },
+      { ok: false, error: 'Unable to parse form submission payload.' },
       { status: 400 }
     );
   }
 
-  const { fields, fieldErrors, isValid } = normalizeAndValidate(body);
+  const { fields, fieldErrors, isValid } = validateSubmission(raw, files);
   if (!isValid) {
     return Response.json(
-      { ok: false, error: 'Please fill in all required fields accurately.', fieldErrors },
+      {
+        ok: false,
+        error: 'Please complete all required fields accurately before submitting.',
+        fieldErrors,
+      },
       { status: 400 }
     );
   }
 
-  const referenceCode = strVal(body, 'referenceCode') || `SS-${Math.floor(100000 + Math.random() * 900000)}`;
+  const fingerprint = computeFingerprint(fields);
+  const isDuplicate = await checkRecentDuplicate(fingerprint);
+  if (isDuplicate) {
+    return Response.json(
+      {
+        ok: false,
+        duplicate: true,
+        error: 'This admission application was already submitted recently. Please check your confirmation or contact our admissions office at +92 347 9912072.',
+      },
+      { status: 409 }
+    );
+  }
+
+  const referenceCode = `SS-${Math.floor(100000 + Math.random() * 900000)}`;
   const submittedAt = new Date().toLocaleString('en-PK', {
     dateStyle: 'medium',
     timeStyle: 'short',
     timeZone: 'Asia/Karachi',
   });
 
-  const { plainText, htmlBody } = buildAdmissionMessages(fields, referenceCode, submittedAt);
+  const { plainText, htmlBody, docNames } = buildAdmissionMessages(
+    fields,
+    files,
+    referenceCode,
+    submittedAt
+  );
 
-  const [emailResult, whatsappResult] = await Promise.allSettled([
-    sendAdminEmail({ fields, plainText, htmlBody }),
-    sendSchoolWhatsApp({ plainText }),
+  const [emailSettled, whatsappSettled] = await Promise.allSettled([
+    sendAdminEmail({ fields, files, referenceCode, plainText, htmlBody }),
+    sendSchoolWhatsApp({ fields, files, referenceCode, plainText }),
   ]);
 
-  const emailSent = emailResult.status === 'fulfilled' && !emailResult.value?.skipped;
-  const whatsappSent = whatsappResult.status === 'fulfilled' && !whatsappResult.value?.skipped;
+  const emailDelivery =
+    emailSettled.status === 'fulfilled'
+      ? emailSettled.value
+      : {
+          status: 'failed',
+          error: emailSettled.reason?.message || 'Automatic email delivery failed.',
+        };
 
-  if (emailResult.status === 'rejected') {
-    console.error('[submit-admission] Email delivery error (non-blocking):', emailResult.reason);
+  const whatsappDelivery =
+    whatsappSettled.status === 'fulfilled'
+      ? whatsappSettled.value
+      : {
+          status: 'failed',
+          message: whatsappSettled.reason?.message || 'Automatic WhatsApp delivery failed.',
+          attachmentsDelivered: 0,
+          attachmentsTotal: files.length,
+        };
+
+  if (emailSettled.status === 'rejected') {
+    console.error('[submit-admission] Email delivery error:', emailSettled.reason);
   }
-  if (whatsappResult.status === 'rejected') {
-    console.error('[submit-admission] WhatsApp delivery error (non-blocking):', whatsappResult.reason);
+  if (whatsappSettled.status === 'rejected') {
+    console.error('[submit-admission] WhatsApp delivery error:', whatsappSettled.reason);
   }
 
+  let dbResult = { savedToDb: false, error: null };
+  try {
+    dbResult = await saveApplicationToSupabase({
+      referenceCode,
+      fields,
+      docNames,
+      fingerprint,
+      emailStatusLabel: emailDelivery.status,
+      whatsappStatusLabel: whatsappDelivery.status,
+    });
+  } catch (dbErr) {
+    console.error('[submit-admission] Supabase persistence error:', dbErr);
+    dbResult = { savedToDb: false, error: dbErr.message };
+  }
+
+  if (dbResult.duplicate) {
+    return Response.json(
+      {
+        ok: false,
+        duplicate: true,
+        error: 'Duplicate submission detected. Please wait and check before retrying.',
+      },
+      { status: 409 }
+    );
+  }
+
+  const emailConfirmed = emailDelivery.status === 'delivered';
+  const savedToDb = Boolean(dbResult.savedToDb);
+
+  if (savedToDb && emailConfirmed) {
+    return Response.json(
+      {
+        ok: true,
+        referenceCode,
+        savedToDb: true,
+        emailDelivery,
+        whatsappDelivery,
+        attachmentsCount: files.length,
+        message: 'Application Submitted Successfully! Saved to Admin Dashboard and delivered automatically via Email.',
+      },
+      { status: 200 }
+    );
+  }
+
+  const problems = [];
+  if (!savedToDb) {
+    problems.push(`Database storage error: ${dbResult.error || 'could not save record'}`);
+  }
+  if (!emailConfirmed) {
+    problems.push(emailDelivery.error || 'Email delivery could not be confirmed.');
+  }
+
+  console.error('[submit-admission] Submission incomplete:', {
+    referenceCode,
+    savedToDb,
+    emailDelivery,
+    whatsappDelivery,
+    dbError: dbResult.error,
+  });
+
+  const isConfigIssue = emailDelivery.status === 'not_configured';
   return Response.json(
     {
-      ok: true,
+      ok: false,
       referenceCode,
-      message: 'Application Submitted Successfully! Our admissions team will contact you shortly.',
-      emailSent,
-      whatsappSent,
+      savedToDb,
+      emailDelivery,
+      whatsappDelivery,
+      error: isConfigIssue
+        ? 'Automated email delivery is not yet configured on the server. Please configure the required server environment variables in Vercel or contact the administrator.'
+        : `We could not complete automated submission (${problems.join('; ')}). Please try again or call +92 347 9912072.`,
     },
-    { status: 200 }
+    { status: isConfigIssue ? 503 : 502 }
   );
 }

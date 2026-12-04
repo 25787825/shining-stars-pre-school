@@ -210,20 +210,21 @@ async function initAdminPortal() {
                 <strong>${escapeHtml(r.parent_name)}</strong><br>
                 <small>Father: ${escapeHtml(orNP(r.father_name))} (${escapeHtml(orNP(r.father_occupation))})</small><br>
                 <small>Mother: ${escapeHtml(orNP(r.mother_name))}</small><br>
-                <small>${escapeHtml(r.email)} • ${escapeHtml(r.phone)}</small><br>
-                <small>Emergency: ${escapeHtml(orNP(r.emergency_contact))}</small><br>
+                <small>${escapeHtml(r.email)} • Contact: ${escapeHtml(r.phone)}</small><br>
+                <small>WhatsApp: ${escapeHtml(orNP(r.whatsapp_number))} • Emergency: ${escapeHtml(orNP(r.emergency_contact))}</small><br>
                 <small>Address: ${escapeHtml(orNP(r.home_address))}</small>
               </td>
               <td>
                 <strong>${escapeHtml(r.child_name)}</strong> (${escapeHtml(orNP(r.gender))})<br>
                 <small>${escapeHtml(r.program)} • Year: ${escapeHtml(orNP(r.admission_year))}</small><br>
-                <small>DOB: ${escapeHtml(r.date_of_birth)} • Blood: ${escapeHtml(orNP(r.blood_group))}</small>
+                <small>DOB: ${escapeHtml(r.date_of_birth)} (Age: ${escapeHtml(orNP(r.child_age))}) • Blood: ${escapeHtml(orNP(r.blood_group))}</small>
               </td>
               <td>
                 <small><strong>Special Needs:</strong> ${escapeHtml(orNP(r.special_needs))}</small><br>
                 <small><strong>Prev School:</strong> ${escapeHtml(orNP(r.previous_school))}</small><br>
-                <small><strong>Medical:</strong> ${escapeHtml(orNP(r.medical_condition))}</small><br>
-                <small><strong>Source:</strong> ${escapeHtml(orNP(r.referral_source))}</small>
+                <small><strong>Medical/Dev:</strong> ${escapeHtml(orNP(r.medical_condition))}</small><br>
+                <small><strong>Docs:</strong> ${escapeHtml(orNP(r.uploaded_documents))}</small><br>
+                <small><strong>Delivery:</strong> Email: ${escapeHtml(orNP(r.email_delivery_status))} | WA: ${escapeHtml(orNP(r.whatsapp_delivery_status))}</small>
               </td>
               <td>
                 <select class="status-select" data-status-id="${r.id}" aria-label="Application status">
@@ -715,6 +716,7 @@ async function initAdminPortal() {
         'Reference',
         'Child Name',
         'DOB',
+        'Child Age',
         'Gender',
         'Blood Group',
         'Admission Year',
@@ -725,12 +727,16 @@ async function initAdminPortal() {
         'Mother Name',
         'Parent / Guardian Name',
         'Phone',
+        'WhatsApp Number',
         'Emergency Contact',
         'Email',
         'Home Address',
         'Previous School',
-        'Medical Condition',
+        'Medical / Developmental History',
         'How Heard',
+        'Uploaded Documents',
+        'Email Delivery Status',
+        'WhatsApp Delivery Status',
         'Status',
         'Created At'
       ],
@@ -738,6 +744,7 @@ async function initAdminPortal() {
         r.reference_code,
         r.child_name,
         r.date_of_birth,
+        orNP(r.child_age),
         orNP(r.gender),
         orNP(r.blood_group),
         orNP(r.admission_year),
@@ -748,12 +755,16 @@ async function initAdminPortal() {
         orNP(r.mother_name),
         r.parent_name,
         r.phone,
+        orNP(r.whatsapp_number),
         orNP(r.emergency_contact),
         r.email,
         orNP(r.home_address),
         orNP(r.previous_school),
         orNP(r.medical_condition),
         orNP(r.referral_source),
+        orNP(r.uploaded_documents),
+        orNP(r.email_delivery_status),
+        orNP(r.whatsapp_delivery_status),
         r.status,
         r.created_at
       ])

@@ -50,6 +50,15 @@ alter table public.admissions_applications add column if not exists emergency_co
 alter table public.admissions_applications add column if not exists home_address text;
 alter table public.admissions_applications add column if not exists medical_condition text;
 alter table public.admissions_applications add column if not exists referral_source text;
+alter table public.admissions_applications add column if not exists child_age text;
+alter table public.admissions_applications add column if not exists whatsapp_number text;
+alter table public.admissions_applications add column if not exists uploaded_documents text;
+alter table public.admissions_applications add column if not exists email_delivery_status text;
+alter table public.admissions_applications add column if not exists whatsapp_delivery_status text;
+alter table public.admissions_applications add column if not exists submission_fingerprint text;
+
+create index if not exists idx_admissions_fingerprint_created_at
+  on public.admissions_applications (submission_fingerprint, created_at desc);
 
 -- 3. Contact Messages
 create table if not exists public.contact_messages (
